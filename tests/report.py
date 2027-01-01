@@ -9,12 +9,14 @@ from pathlib import Path
 from statistics import median
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from release.package import VERSION
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from bench.compare.summary import check_first_calls, check_stats
 from bench.resources.summary import change, check_pair, throughput
 
-VERSION, BASE, REF, GO = "0.4.2", "0.4.1", "0.4.0", "v1.6.0"
+BASE, REF, GO = "0.4.1", "0.4.0", "v1.6.0"
 PHP = ["8.2", "8.3", "8.4", "8.5", "8.6"]
 PLATFORMS = "debian-X64 debian-ARM64 alpine-x64 ubuntu-x64 macos-arm64 windows-x64-nts windows-x64-ts".split()
 OPS = ("generate generateString encode fromString fromStringVaried fromBytes fromBytesVaried "
