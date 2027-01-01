@@ -138,7 +138,7 @@ The [CI benchmark](bench/compare/main.php) runs **ext-xid 0.2.1** alongside **ex
 | `fromStringVaried` | `Id::fromString()` cycling through 256 precomputed strings | `xid.FromString()` on the same sequence |
 | `fromBytes` | `Id::fromBytes()` on a fixed 12-byte value | `xid.FromBytes()` on the same bytes |
 
-Each implementation warms up for 10,000 calls per operation. CI rotates all six execution orders over 12 rounds of 200,000 calls per operation. The reported ns/op is the median of the round averages. It includes loop and API call costs, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
+CI starts five independent groups of workers. Each group runs both PHP builds and Go in separate processes, warms up each operation for 10,000 calls and measures all six execution orders once. This gives 30 rounds of 200,000 calls per operation. The reported ns/op is the median of the round averages. It includes loop and API call costs, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
 
 The Actions summary shows the time change versus 0.2.0 (negative means faster) and the PHP/Go time ratio. Per-job artifacts include the samples in `compare.json` and a separate [PHP-only CLI benchmark](bench/cli.php) in `cli.json`. The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
 

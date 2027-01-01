@@ -37,7 +37,7 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$work:/compare:ro" "${basel
         allowed=$(awk "/^Cpus_allowed_list:/ {print \$2}" /proc/self/status)
         cpu=${allowed%%[-,]*}
         exec taskset -c "$cpu" php -n -d display_errors=stderr -d extension="$PWD/current/modules/xid.so" \
-            /src/bench/compare/main.php "$1" /compare/go-xid "$cpu" "$2" "${3:-}"
+            /src/bench/compare/main.php "$1" /compare/go-xid "$cpu" "$2" "$PWD/current/modules/xid.so" "${3:-}"
     ' sh "$1" "${2:-}" > "$work/compare.json"
 
 python3 bench/compare/summary.py "$work/compare.json" >&2

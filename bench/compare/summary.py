@@ -13,9 +13,11 @@ def render(report):
     versions = f'ext-xid {report["xid"]}'
     if baseline:
         versions += f" vs baseline {baseline}"
+    groups = report.get("groups", 1)
+    unit = "group" if groups == 1 else "groups"
     print(f'### PHP {report["php"]} {mode} and Go {title}\n')
     print(f'{versions}, {report["go"]}, rs/xid {report["go_xid"]}, {report["os"]} {report["arch"]}, {cpu}. '
-          f'After {report["warmup"]:,} warmup calls, each operation runs {report["rounds"]} rounds '
+          f'With {groups} worker {unit} and {report["warmup"]:,} warmups per group, each operation runs {report["rounds"]} rounds '
           f'of {report["iterations"]:,} iterations in rotating order.\n')
     headers = ["Operation", "PHP ns/op"]
     if baseline:

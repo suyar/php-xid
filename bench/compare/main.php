@@ -89,7 +89,7 @@ for ($i = 0; $i < 256; ++$i) {
     $varied[] = (string)Id::fromBytes(substr(hash('sha256', (string)$i, true), 0, 12));
 }
 
-// The baseline runs the same timed function in a second PHP CLI process.
+// Both PHP builds run the same timed function in fresh CLI workers.
 if ($argv[1] === '--worker') {
     echo phpversion('xid'), PHP_EOL;
     fflush(STDOUT);
@@ -108,66 +108,77 @@ if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1]) {
     throw new RuntimeException('Unexpected PHP version');
 }
 $smoke = ($argv[4] ?? '') === '--smoke';
-$baseline = $argv[5] ?? '';
+$extensions = ['php' => $argv[5]];
+if (!empty($argv[6])) {
+    $extensions['baseline'] = $argv[6];
+}
 $warmup = $smoke ? 100 : 10000;
 $iterations = $smoke ? 1000 : 200000;
-$rounds = $smoke ? 2 : ($baseline ? 12 : 10);
-$orders = $baseline ? [
+$groups = $smoke ? 1 : 5;
+$orders = isset($extensions['baseline']) ? [
     ['php', 'baseline', 'go'], ['go', 'baseline', 'php'],
     ['baseline', 'go', 'php'], ['php', 'go', 'baseline'],
     ['go', 'php', 'baseline'], ['baseline', 'php', 'go'],
 ] : [['php', 'go'], ['go', 'php']];
 
-$workers = [];
-try {
-    $workers['go'] = startWorker([$argv[2]]);
-    [$goVersion, $goXid] = fscanf($workers['go']['output'], '%s %s');
-    if ($goXid !== 'v1.6.0') {
-        throw new RuntimeException('Expected rs/xid v1.6.0');
-    }
-    if ($baseline) {
-        $workers['baseline'] = startWorker([
-            PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$baseline", __FILE__, '--worker',
-        ]);
-        $baselineVersion = trim((string)fgets($workers['baseline']['output']));
-        if ($baselineVersion === '') {
-            throw new RuntimeException('Missing baseline version');
-        }
-    }
+$roundsPerGroup = $smoke ? 2 : count($orders);
+$rounds = $groups * $roundsPerGroup;
 
-    // Exclude the first pass, then balance every position across the measured rounds.
-    for ($round = 0; $round <= $rounds; ++$round) {
-        $n = $round === 0 ? $warmup : $iterations;
-        $order = $orders[$round % count($orders)];
-        foreach (OPERATIONS as $op) {
-            foreach ($order as $lang) {
-                [$ns, $before, $last] = $lang === 'php'
-                    ? measurePhp($op, $n, $varied)
-                    : measureWorker($workers[$lang], $op, $n);
-                $valid = match ($op) {
-                    'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
-                    'fromStringVaried' => $last === $varied[($n - 1) & 255],
-                    default => $last === SAMPLE,
-                };
-                if (!$valid || $ns <= 0) {
-                    throw new RuntimeException("Invalid $lang $op sample in round $round ($ns ns, start $before, count $n)");
-                }
-                if ($round > 0) {
-                    $samples[$op][$lang][] = $ns / $n;
+// Restart all three implementations together. This limits the influence of
+// any one process's memory layout or startup state on a small timing delta.
+for ($group = 0; $group < $groups; ++$group) {
+    $workers = [];
+    try {
+        $workers['go'] = startWorker([$argv[2]]);
+        [$goVersion, $goXid] = fscanf($workers['go']['output'], '%s %s');
+        if ($goXid !== 'v1.6.0') {
+            throw new RuntimeException('Expected rs/xid v1.6.0');
+        }
+        foreach ($group % 2 ? array_reverse($extensions) : $extensions as $lang => $path) {
+            $workers[$lang] = startWorker([
+                PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$path", __FILE__, '--worker',
+            ]);
+            $version = trim((string)fgets($workers[$lang]['output']));
+            if ($version === '' || ($lang === 'php' && $version !== phpversion('xid'))) {
+                throw new RuntimeException("Unexpected $lang extension version '$version'");
+            }
+            if ($lang === 'baseline') {
+                $baselineVersion = $version;
+            }
+        }
+
+        // Exclude the first pass, then balance every position across the measured rounds.
+        for ($round = 0; $round <= $roundsPerGroup; ++$round) {
+            $n = $round === 0 ? $warmup : $iterations;
+            $order = $orders[$round % count($orders)];
+            foreach (OPERATIONS as $op) {
+                foreach ($order as $lang) {
+                    [$ns, $before, $last] = measureWorker($workers[$lang], $op, $n);
+                    $valid = match ($op) {
+                        'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
+                        'fromStringVaried' => $last === $varied[($n - 1) & 255],
+                        default => $last === SAMPLE,
+                    };
+                    if (!$valid || $ns <= 0) {
+                        throw new RuntimeException("Invalid $lang $op sample in group $group round $round ($ns ns, start $before, count $n)");
+                    }
+                    if ($round > 0) {
+                        $samples[$op][$lang][] = $ns / $n;
+                    }
                 }
             }
         }
-    }
-} finally {
-    // Explicitly signal every child before waiting. Windows can inherit pipe handles.
-    foreach ($workers as $worker) {
-        fwrite($worker['input'], "quit 0 -\n");
-        fclose($worker['input']);
-    }
-    foreach ($workers as $name => $worker) {
-        fclose($worker['output']);
-        if (proc_close($worker['process']) !== 0) {
-            throw new RuntimeException("$name process failed");
+    } finally {
+        // Explicitly signal every child before waiting. Windows can inherit pipe handles.
+        foreach ($workers as $worker) {
+            fwrite($worker['input'], "quit 0 -\n");
+            fclose($worker['input']);
+        }
+        foreach ($workers as $name => $worker) {
+            fclose($worker['output']);
+            if (proc_close($worker['process']) !== 0) {
+                throw new RuntimeException("$name process failed");
+            }
         }
     }
 }
@@ -175,7 +186,7 @@ try {
 foreach ($samples as $op => $times) {
     $row = array_map('summarize', $times);
     $row['php_over_go'] = round($row['php']['median_ns'] / $row['go']['median_ns'], 3);
-    if ($baseline) {
+    if (isset($extensions['baseline'])) {
         $row['php_over_baseline'] = round($row['php']['median_ns'] / $row['baseline']['median_ns'], 3);
     }
     $results[$op] = $row;
@@ -184,6 +195,6 @@ echo json_encode([
     'php' => PHP_VERSION, 'zts' => (bool)PHP_ZTS, 'xid' => phpversion('xid'),
     'baseline_xid' => $baselineVersion ?? null, 'go' => $goVersion, 'go_xid' => $goXid,
     'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'cpu' => $argv[3] === '-' ? null : (int)$argv[3],
-    'smoke' => $smoke, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
+    'smoke' => $smoke, 'groups' => $groups, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
     'operations' => $results,
 ], JSON_THROW_ON_ERROR) . PHP_EOL;

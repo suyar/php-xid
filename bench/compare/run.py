@@ -55,7 +55,7 @@ def main():
             args.php, "-n", "-d", "display_errors=stderr", "-d", f"extension={extension}", here / "main.php",
             args.version, go, pin_cpu(),
         ]
-        command.append("--smoke" if args.smoke else "--full")
+        command.extend(["--smoke" if args.smoke else "--full", extension])
         if args.baseline:
             command.append(args.baseline.resolve(strict=True).as_posix())
         report = Path(work) / "compare.json"

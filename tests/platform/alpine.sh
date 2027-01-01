@@ -68,7 +68,7 @@ docker run --rm --cpuset-cpus "$cpu" -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS
         php -n -d extension="$ext" /src/bench/cli.php > /reports/cli.json
         cat /reports/cli.json
         php -n -d display_errors=stderr -d extension="$ext" /src/bench/compare/main.php \
-            "$1" /tools/go-xid "$2" --full "$PWD/previous/modules/xid.so" > /reports/compare.json
+            "$1" /tools/go-xid "$2" --full "$ext" "$PWD/previous/modules/xid.so" > /reports/compare.json
 
         cp /src/tests/fpm/worker.php /tmp/xid/worker.php
         cp /src/tests/bench.inc /tmp/bench.inc

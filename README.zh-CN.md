@@ -138,7 +138,7 @@ make install
 | `fromStringVaried` | 用 `Id::fromString()` 循环解析预先生成的 256 个不同文本 ID | `xid.FromString()` 按相同顺序解析 |
 | `fromBytes` | 用 `Id::fromBytes()` 解析固定的 12 字节二进制值 | `xid.FromBytes()` 解析相同字节 |
 
-每种实现的每项操作预热 1 万次，随后轮换全部 6 种执行顺序，测量 12 轮，每轮每项操作 20 万次。报告的 ns/op 为各轮单次平均耗时的中位数。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
+CI 依次启动 5 组独立进程，每组的两个扩展版本与 Go 分别在独立进程中运行。每项操作预热 1 万次后，按全部 6 种执行顺序各测一轮，合计 30 轮，每轮每项操作 20 万次。报告的 ns/op 为各轮单次平均耗时的中位数。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
 
 Actions 摘要展示相对 0.2.0 的耗时变化（负值表示更快）和 PHP/Go 耗时比。各任务附件中的 `compare.json` 保留逐轮数据，`cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)。[FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
 
