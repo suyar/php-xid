@@ -278,7 +278,7 @@ def report(zh, url, rows, services, threads, controls, cov):
 
 
 def main(src, out):
-    repo = os.environ.get("GITHUB_REPOSITORY", "suyar/php_xid")
+    repo = os.environ.get("GITHUB_REPOSITORY", "suyar/php-xid")
     url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     rows, services, threads, controls = [], [], [], 0
     for php in PHP:

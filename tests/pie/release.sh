@@ -30,9 +30,10 @@ from pathlib import Path
 
 root, tag = Path(sys.argv[1]), "v" + sys.argv[2]
 with tarfile.open(root / "source.tar.gz") as archive:
-    [manifest] = [m for m in archive if m.isfile() and Path(m.name).name == "composer.json"
-                  and len(Path(m.name).parts) <= 2]
-    package = json.load(archive.extractfile(manifest))
+    # Locate the extension manifest next to its header, ignoring the nested IDE package.
+    [header] = [m for m in archive if m.isfile() and Path(m.name).name == "php_xid.h"]
+    manifest = Path(header.name).with_name("composer.json")
+    package = json.load(archive.extractfile(str(manifest)))
 package["version"] = tag
 package["dist"] = {"type": "tar", "url": "file:///tools/source.tar.gz"}
 (root / "packages.json").write_text(json.dumps({"packages": {package["name"]: {tag: package}}}))

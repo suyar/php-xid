@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-[![XID CI](https://github.com/suyar/php_xid/actions/workflows/ci.yml/badge.svg)](https://github.com/suyar/php_xid/actions/workflows/ci.yml)
+[![XID CI](https://github.com/suyar/php-xid/actions/workflows/ci.yml/badge.svg)](https://github.com/suyar/php-xid/actions/workflows/ci.yml)
 
 A native C extension for 64-bit PHP 8.2–8.6 on Linux, macOS and Windows. Generate and parse IDs compatible with the 12-byte binary and 20-character text formats of [rs/xid v1.6.0](https://github.com/rs/xid/tree/v1.6.0). Each process shares one atomic counter across requests and threads. The extension runs without APCu, Go or Swoole.
 
@@ -36,7 +36,7 @@ php --ri xid
 
 If you downloaded the PHAR, replace `pie` with `php /path/to/pie.phar`. Check that the output shows version `0.4.2`. If you run FPM or Swoole, verify its PHP configuration and restart the master process.
 
-See the [release notes](docs/releases/v0.4.2.md) for deployment guidance. For manual installation, download the [v0.4.2 release assets](https://github.com/suyar/php_xid/releases/tag/v0.4.2) and compare the SHA-256 digest of each archive with its entry in `SHA256SUMS`.
+See the [release notes](docs/releases/v0.4.2.md) for deployment guidance. For manual installation, download the [v0.4.2 release assets](https://github.com/suyar/php-xid/releases/tag/v0.4.2) and compare the SHA-256 digest of each archive with its entry in `SHA256SUMS`.
 
 ### Manual installation on Windows x64
 
@@ -77,6 +77,16 @@ make install
 ```
 
 After manual installation, add `extension=xid.so` once to the relevant PHP configuration. If you used PIE, check automatic loading first with `php --ri xid`. CLI, FPM and Swoole may read different configuration files. Check the service configuration and restart the FPM or Swoole master process. Applications can require `"ext-xid": "^0.4"` in Composer.
+
+## IDE and static analysis
+
+Install the matching development dependency in your application's Composer project.
+
+```sh
+composer require --dev suyar/php-xid-stubs:0.4.2
+```
+
+Open the project root in VS Code with PHP Intelephense, or let PhpStorm index the Composer dependencies. Try `Xid\Id::` for static methods and `->` on a loop element from `bytesToIds()`. The package registers no runtime autoloader. Running the code still requires the native extension. See [editor setup, single-file support and PHPStan](stubs/README.md).
 
 ## API
 
@@ -214,7 +224,7 @@ For strict uniqueness, enforce a unique constraint at the write boundary. On an 
 
 ## GitHub Actions
 
-The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The table describes the configured matrix. See [GitHub Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml) for the results and artifacts of each commit, including exact PHP patch versions and build types.
+The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The table describes the configured matrix. See [GitHub Actions](https://github.com/suyar/php-xid/actions/workflows/ci.yml) for the results and artifacts of each commit, including exact PHP patch versions and build types.
 
 The `xid-results` artifact includes [verified](tests/report.py) English and Chinese summaries, `benchmarks.csv`, a CSV for each PHP minor version, a Windows x64 DLL archive and SHA-256 checksums. Run `sha256sum -c SHA256SUMS` in the extracted directory. Each job also retains its own measurements.
 

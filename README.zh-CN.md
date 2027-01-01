@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-[![XID CI](https://github.com/suyar/php_xid/actions/workflows/ci.yml/badge.svg)](https://github.com/suyar/php_xid/actions/workflows/ci.yml)
+[![XID CI](https://github.com/suyar/php-xid/actions/workflows/ci.yml/badge.svg)](https://github.com/suyar/php-xid/actions/workflows/ci.yml)
 
 面向 Linux、macOS 和 Windows 上 64 位 PHP 8.2–8.6 的原生 C 扩展。生成和解析的 ID 兼容 [rs/xid v1.6.0](https://github.com/rs/xid/tree/v1.6.0) 的 12 字节二进制格式和 20 字符文本格式。同一进程的请求和线程共享一个原子计数器，运行时无需 APCu、Go 或 Swoole。
 
@@ -36,7 +36,7 @@ php --ri xid
 
 若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。确认输出的扩展版本为 `0.4.2`。如果使用 FPM 或 Swoole，还要检查服务的 PHP 配置并重启主进程。
 
-部署注意事项见[发布说明](docs/releases/v0.4.2.zh-CN.md)。手动安装时，从 [v0.4.2 发布页](https://github.com/suyar/php_xid/releases/tag/v0.4.2) 下载所需文件，并将每个压缩包的 SHA-256 摘要与 `SHA256SUMS` 中的对应项核对。
+部署注意事项见[发布说明](docs/releases/v0.4.2.zh-CN.md)。手动安装时，从 [v0.4.2 发布页](https://github.com/suyar/php-xid/releases/tag/v0.4.2) 下载所需文件，并将每个压缩包的 SHA-256 摘要与 `SHA256SUMS` 中的对应项核对。
 
 ### 手动安装（Windows x64）
 
@@ -77,6 +77,16 @@ make install
 ```
 
 手动安装后在对应 PHP 配置中添加一次 `extension=xid.so`。若使用 PIE，先用 `php --ri xid` 检查自动启用结果。CLI、FPM 与 Swoole 可能使用不同的 PHP 配置，确认服务进程也能加载扩展，再重启 FPM 或 Swoole 主进程。应用可在 Composer 依赖中声明 `"ext-xid": "^0.4"`。
+
+## IDE 和静态分析
+
+在应用的 Composer 项目中安装与原生扩展版本匹配的开发依赖。
+
+```sh
+composer require --dev suyar/php-xid-stubs:0.4.2
+```
+
+VS Code 安装 PHP Intelephense 后打开项目根目录。PhpStorm 可通过 Composer 自动索引。输入 `Xid\Id::` 查看静态方法，在 `bytesToIds()` 的循环元素上输入 `->` 查看实例方法。声明包不注册运行时自动加载，运行代码仍需安装原生扩展。详见[IDE、单文件和 PHPStan 配置](stubs/README.zh-CN.md)。
 
 ## API
 
@@ -214,7 +224,7 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 
 ## GitHub Actions
 
-[工作流](.github/workflows/ci.yml)在 push、pull request 和手动触发时执行。以下为配置范围，每次提交的实际结果及下载附件见 [Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml)。精确 PHP 补丁版本和构建类型随报告记录。
+[工作流](.github/workflows/ci.yml)在 push、pull request 和手动触发时执行。以下为配置范围，每次提交的实际结果及下载附件见 [Actions](https://github.com/suyar/php-xid/actions/workflows/ci.yml)。精确 PHP 补丁版本和构建类型随报告记录。
 
 `xid-results` 附件提供[自动校验](tests/report.py)后的中英文报告、`benchmarks.csv`、各 PHP 小版本的 CSV、Windows x64 DLL 压缩包和 SHA-256 校验值。解压后可执行 `sha256sum -c SHA256SUMS` 验证。各任务还保留自己的原始测量数据。
 

@@ -19,7 +19,20 @@ class Publication(TestCase):
             with patch("packagist.request", side_effect=[None, current, {"status": "success"}, None, INDEX]) as http:
                 api.publish(TAG, SHA)
                 self.assertEqual(http.call_args_list[2].args, ("packagist.org", f"/api/{action}-package"))
-                self.assertEqual([call.kwargs for call in http.call_args_list], [{}, {}, {"submit": True}, {}, {}])
+                self.assertEqual([call.kwargs for call in http.call_args_list], [{}, {}, {"method": "POST", "repository": api.REPO}, {}, {}])
+
+    @patch("packagist.time.sleep")
+    def test_move_and_publish_library(self, sleep):
+        old = {"package": {"repository": api.OLD_REPO}}
+        with patch("packagist.request", side_effect=[None, old, {"status": "success"}, {"status": "success"}, INDEX]) as http:
+            api.publish(TAG, SHA)
+            self.assertEqual(http.call_args_list[2].kwargs, {"method": "PUT", "repository": api.REPO})
+        url = "https://github.com/" + api.STUBS
+        library = {"packages": {api.STUBS: [{"version": TAG, "type": "library",
+                                             "source": {"url": url, "reference": SHA}, "dist": {"reference": SHA}}]}}
+        with patch("packagist.request", side_effect=[None, None, {"status": "success"}, library]) as http:
+            api.publish(TAG, SHA, api.STUBS)
+            self.assertEqual(http.call_args_list[2].kwargs, {"method": "POST", "repository": url})
 
     def test_retry(self):
         with patch("packagist.request", return_value=INDEX) as http:

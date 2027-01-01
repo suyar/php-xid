@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     name: Publish the tested assets from main
-    if: github.ref_type == 'tag' && github.repository == 'suyar/php_xid'
+    if: github.ref_type == 'tag' && github.repository == 'suyar/php-xid'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

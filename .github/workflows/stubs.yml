@@ -1,0 +1,47 @@
+name: Verify published XID packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packagist:
+    if: github.ref == 'refs/heads/main' && github.repository == 'suyar/php-xid'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [php-xid, php-xid-stubs]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the release tag and the exact contents of the stubs repository
+        id: source
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          version=$(awk -F'"' '/^#define PHP_XID_VERSION / {print $2}' php_xid.h)
+          git fetch --depth=1 --no-tags "https://github.com/suyar/$PACKAGE.git" "refs/tags/v$version"
+          if [[ "$PACKAGE" == php-xid-stubs ]]; then
+            test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse HEAD:stubs)"
+          else
+            git diff --exit-code FETCH_HEAD HEAD -- xid.c 'xid*.h' php_xid.h composer.json
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse 'FETCH_HEAD^{commit}')" >> "$GITHUB_OUTPUT"
+      - name: Verify or synchronize Packagist
+        env:
+          PACKAGIST_USERNAME: ${{ secrets.PACKAGIST_USERNAME }}
+          PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}
+          TAG: ${{ steps.source.outputs.tag }}
+          SHA: ${{ steps.source.outputs.sha }}
+        run: GITHUB_REF_NAME="$TAG" GITHUB_SHA="$SHA" python3 -u tests/release/packagist.py "suyar/${{ matrix.package }}"
+      - name: Install the public package in a fresh project and test editor support
+        if: matrix.package == 'php-xid-stubs'
+        run: |
+          composer install --no-scripts --no-plugins --prefer-dist --no-interaction --no-progress
+          tests/ide/run.sh public
