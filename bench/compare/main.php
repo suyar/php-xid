@@ -5,11 +5,13 @@ declare(strict_types=1);
 use Xid\Id;
 
 const SAMPLE = '9m4e2mr0ui3e8a215n4g';
-const OPERATIONS = ['generate', 'generateString', 'encode', 'fromString'];
+const OPERATIONS = ['generate', 'generateString', 'encode', 'fromString', 'fromStringVaried', 'fromBytes'];
 
-function measurePhp(string $op, int $n): array
+function measurePhp(string $op, int $n, array $varied): array
 {
-    $id = Id::fromString(SAMPLE);
+    $sample = SAMPLE;
+    $id = Id::fromString($sample);
+    $raw = $id->bytes();
     $before = Id::generate()->counter();
     $start = hrtime(true);
     switch ($op) {
@@ -30,7 +32,17 @@ function measurePhp(string $op, int $n): array
             break;
         case 'fromString':
             for ($i = 0; $i < $n; ++$i) {
-                $last = Id::fromString(SAMPLE);
+                $last = Id::fromString($sample);
+            }
+            break;
+        case 'fromStringVaried':
+            for ($i = 0; $i < $n; ++$i) {
+                $last = Id::fromString($varied[$i & 255]);
+            }
+            break;
+        case 'fromBytes':
+            for ($i = 0; $i < $n; ++$i) {
+                $last = Id::fromBytes($raw);
             }
             break;
     }
@@ -38,12 +50,21 @@ function measurePhp(string $op, int $n): array
     return [$ns, $before, (string)$last];
 }
 
-function measureGo(array $pipes, string $op, int $n): array
+function startWorker(array $command): array
 {
-    fprintf($pipes[0], "%s %d %s\n", $op, $n, SAMPLE);
-    $line = fgets($pipes[1]);
+    $process = proc_open($command, [['pipe', 'r'], ['pipe', 'w'], STDERR], $pipes);
+    if (!is_resource($process)) {
+        throw new RuntimeException("Could not start $command[0]");
+    }
+    return ['process' => $process, 'input' => $pipes[0], 'output' => $pipes[1]];
+}
+
+function measureWorker(array $worker, string $op, int $n): array
+{
+    fprintf($worker['input'], "%s %d %s\n", $op, $n, SAMPLE);
+    $line = fgets($worker['output']);
     if ($line === false) {
-        throw new RuntimeException("Go failed during $op");
+        throw new RuntimeException("Worker failed during $op");
     }
     return sscanf($line, '%d %d %s');
 }
@@ -61,63 +82,107 @@ function summarize(array $times): array
     ];
 }
 
-if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1] || !extension_loaded('xid')) {
-    throw new RuntimeException('Unexpected PHP version or missing xid extension');
+if (!extension_loaded('xid')) {
+    throw new RuntimeException('Missing xid extension');
+}
+for ($i = 0; $i < 256; ++$i) {
+    $varied[] = (string)Id::fromBytes(substr(hash('sha256', (string)$i, true), 0, 12));
+}
+
+// The baseline runs the same timed function in a second PHP CLI process.
+if ($argv[1] === '--worker') {
+    echo phpversion('xid'), PHP_EOL;
+    fflush(STDOUT);
+    while ($line = fgets(STDIN)) {
+        [$op, $n] = sscanf($line, '%s %d');
+        if ($op === 'quit') {
+            break;
+        }
+        echo implode(' ', measurePhp($op, $n, $varied)), PHP_EOL;
+        fflush(STDOUT);
+    }
+    exit;
+}
+
+if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1]) {
+    throw new RuntimeException('Unexpected PHP version');
 }
 $smoke = ($argv[4] ?? '') === '--smoke';
+$baseline = $argv[5] ?? '';
 $warmup = $smoke ? 100 : 10000;
 $iterations = $smoke ? 1000 : 200000;
-$rounds = $smoke ? 2 : 10;
+$rounds = $smoke ? 2 : ($baseline ? 12 : 10);
+$orders = $baseline ? [
+    ['php', 'baseline', 'go'], ['go', 'baseline', 'php'],
+    ['baseline', 'go', 'php'], ['php', 'go', 'baseline'],
+    ['go', 'php', 'baseline'], ['baseline', 'php', 'go'],
+] : [['php', 'go'], ['go', 'php']];
 
-$go = proc_open([$argv[2]], [['pipe', 'r'], ['pipe', 'w'], STDERR], $pipes);
-if (!is_resource($go)) {
-    throw new RuntimeException('Could not start the Go benchmark');
-}
-[$goVersion, $goXid] = fscanf($pipes[1], '%s %s');
-if ($goXid !== 'v1.6.0') {
-    throw new RuntimeException('Expected rs/xid v1.6.0');
-}
+$workers = [];
+try {
+    $workers['go'] = startWorker([$argv[2]]);
+    [$goVersion, $goXid] = fscanf($workers['go']['output'], '%s %s');
+    if ($goXid !== 'v1.6.0') {
+        throw new RuntimeException('Expected rs/xid v1.6.0');
+    }
+    if ($baseline) {
+        $workers['baseline'] = startWorker([
+            PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$baseline", __FILE__, '--worker',
+        ]);
+        $baselineVersion = trim((string)fgets($workers['baseline']['output']));
+        if ($baselineVersion === '') {
+            throw new RuntimeException('Missing baseline version');
+        }
+    }
 
-// Warm up both processes, then alternate the first language in each pair.
-for ($round = 0; $round <= $rounds; ++$round) {
-    $n = $round === 0 ? $warmup : $iterations;
-    $order = $round % 2 ? ['php', 'go'] : ['go', 'php'];
-    foreach (OPERATIONS as $op) {
-        foreach ($order as $lang) {
-            [$ns, $before, $last] = $lang === 'php' ? measurePhp($op, $n) : measureGo($pipes, $op, $n);
-            $valid = match ($op) {
-                'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
-                'encode', 'fromString' => $last === SAMPLE,
-            };
-            if (!$valid) {
-                throw new RuntimeException("Invalid $lang $op result in round $round (start $before, count $n)");
-            }
-            if ($ns <= 0) {
-                throw new RuntimeException("Nonpositive $lang $op duration in round $round ($ns ns)");
-            }
-            if ($round > 0) {
-                $samples[$op][$lang][] = $ns / $n;
+    // Exclude the first pass, then balance every position across the measured rounds.
+    for ($round = 0; $round <= $rounds; ++$round) {
+        $n = $round === 0 ? $warmup : $iterations;
+        $order = $orders[$round % count($orders)];
+        foreach (OPERATIONS as $op) {
+            foreach ($order as $lang) {
+                [$ns, $before, $last] = $lang === 'php'
+                    ? measurePhp($op, $n, $varied)
+                    : measureWorker($workers[$lang], $op, $n);
+                $valid = match ($op) {
+                    'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
+                    'fromStringVaried' => $last === $varied[($n - 1) & 255],
+                    default => $last === SAMPLE,
+                };
+                if (!$valid || $ns <= 0) {
+                    throw new RuntimeException("Invalid $lang $op sample in round $round ($ns ns, start $before, count $n)");
+                }
+                if ($round > 0) {
+                    $samples[$op][$lang][] = $ns / $n;
+                }
             }
         }
     }
-}
-fclose($pipes[0]);
-fclose($pipes[1]);
-if (proc_close($go) !== 0) {
-    throw new RuntimeException('Go process failed');
+} finally {
+    // Explicitly signal every child before waiting. Windows can inherit pipe handles.
+    foreach ($workers as $worker) {
+        fwrite($worker['input'], "quit 0 -\n");
+        fclose($worker['input']);
+    }
+    foreach ($workers as $name => $worker) {
+        fclose($worker['output']);
+        if (proc_close($worker['process']) !== 0) {
+            throw new RuntimeException("$name process failed");
+        }
+    }
 }
 
 foreach ($samples as $op => $times) {
-    $php = summarize($times['php']);
-    $go = summarize($times['go']);
-    $results[$op] = [
-        'php' => $php, 'go' => $go,
-        'php_over_go' => round($php['median_ns'] / $go['median_ns'], 3),
-    ];
+    $row = array_map('summarize', $times);
+    $row['php_over_go'] = round($row['php']['median_ns'] / $row['go']['median_ns'], 3);
+    if ($baseline) {
+        $row['php_over_baseline'] = round($row['php']['median_ns'] / $row['baseline']['median_ns'], 3);
+    }
+    $results[$op] = $row;
 }
 echo json_encode([
     'php' => PHP_VERSION, 'zts' => (bool)PHP_ZTS, 'xid' => phpversion('xid'),
-    'go' => $goVersion, 'go_xid' => $goXid,
+    'baseline_xid' => $baselineVersion ?? null, 'go' => $goVersion, 'go_xid' => $goXid,
     'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'cpu' => $argv[3] === '-' ? null : (int)$argv[3],
     'smoke' => $smoke, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
     'operations' => $results,

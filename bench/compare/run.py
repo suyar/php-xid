@@ -36,6 +36,7 @@ def main():
     parser.add_argument("version", choices=["8.2", "8.3", "8.4", "8.5", "8.6"])
     parser.add_argument("--php", default="php")
     parser.add_argument("--extension", required=True, type=Path)
+    parser.add_argument("--baseline", type=Path, help="Previously built xid extension for the same PHP")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     extension = args.extension.resolve(strict=True).as_posix()
@@ -54,8 +55,9 @@ def main():
             args.php, "-n", "-d", "display_errors=stderr", "-d", f"extension={extension}", here / "main.php",
             args.version, go, pin_cpu(),
         ]
-        if args.smoke:
-            command.append("--smoke")
+        command.append("--smoke" if args.smoke else "--full")
+        if args.baseline:
+            command.append(args.baseline.resolve(strict=True).as_posix())
         report = Path(work) / "compare.json"
         with report.open("wb") as out:
             subprocess.run(command, stdout=out, check=True)

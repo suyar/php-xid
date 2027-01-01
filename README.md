@@ -1,8 +1,10 @@
 # ext-xid
 
+**English** · [简体中文](README.zh-CN.md)
+
 [![XID CI](https://github.com/suyar/php_xid/actions/workflows/ci.yml/badge.svg)](https://github.com/suyar/php_xid/actions/workflows/ci.yml)
 
-PHP 原生 C 扩展，兼容 [rs/xid v1.6.0](https://github.com/rs/xid/tree/v1.6.0) 的 12 字节二进制格式和 20 字符文本格式。面向 PHP 8.2–8.6，提供 Linux、macOS 和 Windows 构建。使用进程内原子计数器，运行时无需 APCu、Go 或 Swoole。
+A native C extension for 64-bit PHP 8.2–8.6 on Linux, macOS and Windows. Generate and parse IDs compatible with the 12-byte binary and 20-character text formats of [rs/xid v1.6.0](https://github.com/rs/xid/tree/v1.6.0). Each process shares one atomic counter across requests and threads. The extension runs without APCu, Go or Swoole.
 
 ```php
 <?php
@@ -10,26 +12,30 @@ declare(strict_types=1);
 
 use Xid\Id;
 
-$text = Id::generateString();           // 只需要文本时，直接生成字符串
+$text = Id::generateString();           // Generate text directly when that's all you need.
 $id = Id::fromString($text);
 echo $id->toDateTime()->format(DATE_ATOM), PHP_EOL; // UTC
-echo $id->timestamp(), PHP_EOL;         // Unix 秒
-echo bin2hex($id->machine()), PHP_EOL;  // 3 字节机器标识
+echo $id->timestamp(), PHP_EOL;         // Unix seconds
+echo bin2hex($id->machine()), PHP_EOL;  // Three-byte machine identifier
 $copy = Id::fromBytes($id->bytes());
 var_dump($copy->compare($id) === 0);    // true
 ```
 
-## 安装
+## Installation
 
-使用与目标 PHP 配套的开发头文件、`phpize`、`php-config`、支持 C11 原子操作的编译器、Autoconf 和 Make。不同模块 ABI、架构、NTS / ZTS 需要分别编译。Windows 用户可直接使用下方的 DLL。
+Match the extension to your PHP module ABI, architecture and thread mode (NTS or ZTS). Building from source on Linux or macOS requires matching PHP development headers, `phpize`, `php-config`, a compiler with C11 atomics, Autoconf and Make.
 
 ### Windows x64
 
-在 [Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml) 的成功运行中下载与 PHP 版本、线程模式匹配的 `php-8.x-windows-x64-nts` 或 `php-8.x-windows-x64-ts` 附件。用 `php -i` 查看 Thread Safety，enabled 选择 TS，disabled 选择 NTS。把 `php_xid.dll` 复制到 `extension_dir`，在目标 `php.ini` 写入 `extension=php_xid.dll`，重启服务，执行 `php --ri xid` 验证。仅使用可信来源的 DLL，避免跨 ABI 混用。源码构建入口为 [config.w32](config.w32)。
+1. Check **Thread Safety** in `php -i`. Select TS if enabled or NTS if disabled.
+2. Download the matching `php-8.x-windows-x64-ts` or `php-8.x-windows-x64-nts` artifact from a successful [GitHub Actions run](https://github.com/suyar/php_xid/actions/workflows/ci.yml). Use a trusted build for your PHP version and ABI.
+3. Copy `php_xid.dll` to `extension_dir`, add `extension=php_xid.dll` to the target `php.ini`, restart the service and verify with `php --ri xid`.
 
-### PIE（Linux）
+For source builds, see [config.w32](config.w32).
 
-安装 [PHP Installer for Extensions](https://github.com/php/pie) 后，在解压的源码根目录或仓库根目录执行[本地安装](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work)。
+### PIE on Linux
+
+Install the [PHP Installer for Extensions](https://github.com/php/pie), then run a [local installation](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work) from the repository root or an extracted source archive.
 
 ```bash
 pie install
@@ -37,14 +43,14 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 0.2.0，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在发布前验证包名解析，可在独立环境中使用本地路径仓库。下面两行是另一种安装方式，路径指向包含 `composer.json` 的源码目录。
+For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.2.1**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
 pie install 'suyar/php-xid:*@dev'
 ```
 
-### 手动构建（Linux、macOS）
+### Manual builds on Linux and macOS
 
 ```bash
 phpize
@@ -54,72 +60,73 @@ NO_INTERACTION=1 REPORT_EXIT_STATUS=1 make test TESTS="-q tests/cli"
 make install
 ```
 
-手动安装后在对应 PHP 配置中添加一次 `extension=xid.so`。若使用 PIE，先用 `php --ri xid` 检查自动启用结果。CLI、FPM 与 Swoole 可能使用不同的 PHP 配置，确认服务进程也能加载扩展，再重启 FPM 或 Swoole 主进程。应用可在 Composer 依赖中声明 `"ext-xid": "^0.2"`。
+After manual installation, add `extension=xid.so` once to the relevant PHP configuration. If you used PIE, check automatic loading first with `php --ri xid`. CLI, FPM and Swoole may read different configuration files. Check the service configuration and restart the FPM or Swoole master process. Applications can require `"ext-xid": "^0.2"` in Composer.
 
 ## API
 
-`Xid\Id` 是不可变的 final 类，实现 `Stringable` 和 `JsonSerializable`。使用下列静态方法创建或恢复 ID。
+`Xid\Id` is an immutable final class implementing `Stringable` and `JsonSerializable`. Use its static factories to generate IDs or restore stored values.
 
-| 静态方法 | 行为 |
+| Static method | Behavior |
 | --- | --- |
-| `Id::generate(?int $unixSeconds = null): Id` | 生成对象。默认使用当前 Unix 秒，指定值取低 32 位 |
-| `Id::generateString(?int $unixSeconds = null): string` | 直接生成 20 字符文本，与对象路径共用计数器 |
-| `Id::fromString(string $text): Id` | 接受 20 个小写 Base32hex 字符，字符集为 `0-9a-v`，末位必须是 `0` 或 `g` |
-| `Id::fromJson(string $json): Id` | 接受 JSON 字符串或 `null`，无效 JSON 抛出 `JsonException`，值类型或 ID 非法抛出 `ValueError` |
-| `Id::fromBytes(string $bytes): Id` | 接受恰好 12 字节，可包含任意二进制数据 |
-| `Id::nil(): Id`、`Id::fromNullableString(?string $text): Id` | 创建零值，或将数据库中的 `null` 还原成零值 |
+| `Id::generate(?int $unixSeconds = null): Id` | Returns an object. Defaults to the current Unix second. An explicit timestamp uses its low 32 bits. |
+| `Id::generateString(?int $unixSeconds = null): string` | Returns the 20-character text directly and shares the counter with `generate()`. |
+| `Id::fromString(string $text): Id` | Accepts 20 lowercase base32hex characters from `0-9a-v`. The last character must be `0` or `g`. |
+| `Id::fromJson(string $json): Id` | Decodes a JSON string or JSON `null`. Invalid JSON throws `JsonException`. Invalid IDs and other JSON values throw `ValueError`. |
+| `Id::fromBytes(string $bytes): Id` | Accepts exactly 12 bytes of arbitrary binary data. |
+| `Id::nil(): Id`, `Id::fromNullableString(?string $text): Id` | Create the all-zero ID, or parse a nullable database value with `null` mapped to the all-zero ID. |
 
-非法编码和错误长度抛出 `ValueError`。建议开启 `strict_types` 以避免标量类型的隐式转换。
+Invalid encodings and lengths throw `ValueError`. Enable `strict_types` to avoid implicit scalar conversions.
 
-| 实例方法 | 行为 |
+| Instance method | Behavior |
 | --- | --- |
-| `(string) $id`、`$id->bytes()` | 分别得到 20 字符文本和 12 字节原始值。零值文本为 20 个 `0` |
-| `$id->timestamp()`、`$id->machine()`、`$id->pid()`、`$id->counter()` | 依次对应大端 Unix 秒、3 字节机器标识、16 位有效 PID、24 位计数。除机器标识以外均返回非负整数 |
-| `$id->toDateTime(): DateTimeImmutable` | 返回 UTC 时间对象，精度到秒 |
-| `$id->isNil()`、`$id->isZero()` | 判断是否全为零 |
-| `$id->toNullableString()`、`$id->jsonSerialize()` | 非零值返回文本，零值返回 `null`。可直接用于 SQL 可空文本和 `json_encode()` |
-| `$id->compare(Id $other): int` | 按原始字节排序，返回 −1、0 或 1 |
+| `(string) $id`, `$id->bytes()` | Return 20 characters or 12 raw bytes respectively. The all-zero ID renders as 20 zeros. |
+| `$id->timestamp()`, `$id->machine()`, `$id->pid()`, `$id->counter()` | Read the big-endian Unix seconds, three raw machine bytes, 16-bit effective PID and 24-bit counter. All numeric fields are nonnegative. |
+| `$id->toDateTime(): DateTimeImmutable` | Returns the UTC timestamp with second precision. |
+| `$id->isNil()`, `$id->isZero()` | Check whether all bytes are zero. |
+| `$id->toNullableString()`, `$id->jsonSerialize()` | Return text for a nonzero ID or `null` for the all-zero ID. Use for nullable SQL text and `json_encode()`. |
+| `$id->compare(Id $other): int` | Compares the raw bytes in order and returns −1, 0 or 1. |
 
-两个 ID 对象支持 `==` 和 `<=>` 按值比较，`===` 检查对象身份。比较两个文本时用 `===` 或 `strcmp()`，避免 `0e…` 数字字符串的宽松比较。支持 `clone`，禁止动态属性和 PHP 原生序列化。持久化时保存二进制或文本。
+For ID objects, `==` and `<=>` compare values and `===` checks object identity. For encoded strings, use `===` or `strcmp()` to avoid PHP's loose comparison of numeric strings such as `0e…`. IDs support `clone`. Dynamic properties and PHP's native serialization are disabled. Store the raw bytes or the encoded text.
 
-## 生成器与唯一性
+## Generation and uniqueness
 
-- 首次生成时初始化。Linux 依次读取 `/etc/machine-id`、`/sys/class/dmi/id/product_uuid` 或主机名，保留文件尾部换行，取 SHA-256 的前 3 字节。都不可用时改用随机字节。
-- `/proc/self/cpuset` 可读且原始长度超过 1 字节时，将其 IEEE CRC32 与 OS PID 异或，再取低 16 位。否则直接取 PID 的低 16 位。
-- Windows 使用 64 位注册表中的 MachineGuid，macOS 使用小写 IOPlatformUUID，和 Go 相同。取值失败时回退到主机名或随机字节。
-- Linux 使用 `MADV_WIPEONFORK` 在子进程中清零 PID 缓存。分配或设置失败时继续逐次调用 `getpid()`。每次生成检查完整 OS PID。fork 后子进程在首次生成时重建状态。FPM 同一 worker 的请求共享计数，Swoole 同一进程的协程与 ZTS 线程也共享。进程退出后不保留状态。
-- 计数器随机起步，每次先加一再写入低 24 位，跨秒不清零。相同机器标识、有效 PID 和秒值最多有 **16,777,216** 个计数值。时钟回拨、进程重启和不同容器的标识相同都可能导致碰撞。需要强唯一约束的存储应使用唯一索引。ID 按秒大致有序，不保证全局严格递增，也不应用作访问令牌。
+- **Machine identifier.** On first use, Linux tries `/etc/machine-id`, then `/sys/class/dmi/id/product_uuid`, then the hostname. It preserves trailing newlines in files. Windows uses MachineGuid from the 64-bit registry view and macOS uses the lowercase IOPlatformUUID, matching Go. Both fall back to the hostname. The extension takes the first three bytes of the SHA-256 digest, or uses random bytes if all sources fail.
+- **Effective PID.** If `/proc/self/cpuset` is readable and longer than one byte, the extension XORs its IEEE CRC32 with the OS PID and takes the low 16 bits. Otherwise it uses the low 16 bits of the PID.
+- **Process lifetime.** On Linux and macOS, the generator checks the full OS PID on each call. Windows reads it during initialization. Linux uses `MADV_WIPEONFORK` to clear the cached PID in children and falls back to `getpid()` on each call if the cache is unavailable. Children rebuild state on first use after a fork. Requests on the same FPM worker share one counter, as do Swoole coroutines and ZTS threads in one process. State ends with the process.
+- **Counter limit.** Each generation increments a randomly seeded counter and writes its low 24 bits. The counter continues across seconds. Each combination of machine identifier, effective PID and timestamp allows **16,777,216 distinct values**. Clock rollbacks, process restarts and containers with matching identifiers can cause collisions. Use a unique index when storage must enforce uniqueness. IDs sort roughly by second without a strict global order. Never use them as access tokens.
 
 ## GitHub Actions
 
-[工作流](.github/workflows/ci.yml)在 push、pull request 和手动触发时执行。以下为配置范围，每次提交的实际结果及下载附件见 [Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml)。精确 PHP 补丁版本和构建类型随报告记录。
+The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The table describes the configured matrix. See [GitHub Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml) for the results and artifacts of each commit, including exact PHP patch versions and build types.
 
-| 环境 | PHP | 检查项 |
+| Environment | PHP | Checks |
 | --- | --- | --- |
-| Linux x86-64、ARM64 | 8.2–8.6 | CLI、PHPT、Go 互操作与基准、PHP 内存压力、FPM、PIE |
-| macOS ARM64 | 8.2–8.6 | 原生编译、PHPT、Go 互操作与基准 |
-| Windows x64 NTS、TS | 8.2–8.6 | DLL 构建与加载、PHPT、Go 互操作与基准 |
-| [Swoole 6.1.15](https://github.com/swoole/swoole-src/blob/v6.1.15/composer.json#L6-L8) | 8.2–8.4 | HTTP 协程、worker 重载、基准，8.4 增测线程 |
-| [Swoole 6.2.8](https://github.com/swoole/swoole-src/blob/v6.2.8/composer.json#L6-L8) 和 [6.3.3](https://github.com/swoole/swoole-src/blob/v6.3.3/composer.json#L6-L8) | 8.2–8.5 | HTTP 协程、worker 重载、基准，8.5 增测线程 |
+| Debian x86-64 and ARM64 | 8.2–8.6 | CLI, PHPT, Go interoperability and benchmarks, PHP memory stress, FPM, PIE |
+| Alpine x86-64 | 8.2–8.6 | CLI and FPM |
+| Ubuntu 24.04 x86-64 | 8.2–8.6 | Native CLI and FPM |
+| macOS ARM64 | 8.2–8.6 | Native build, PHPT, Go interoperability and benchmarks |
+| Windows x64 NTS and TS | 8.2–8.6 | DLL build and loading, PHPT, Go interoperability and benchmarks |
+| [Swoole 6.1.15](https://github.com/swoole/swoole-src/blob/v6.1.15/composer.json#L6-L8) | 8.2–8.4 | HTTP coroutines, worker reloads, benchmarks and additional thread tests on 8.4 |
+| [Swoole 6.2.8](https://github.com/swoole/swoole-src/blob/v6.2.8/composer.json#L6-L8) and [6.3.3](https://github.com/swoole/swoole-src/blob/v6.3.3/composer.json#L6-L8) | 8.2–8.5 | HTTP coroutines, worker reloads, benchmarks and additional thread tests on 8.5 |
 
-[Swoole 矩阵脚本](tests/swoole/matrix.py)读取上游各标签的 `composer.json`，取 `require.php` 与项目目标版本的交集，再为每个系列选择最高兼容版本测试 4 个并发线程。Linux FPM 通过 FastCGI 检查单 worker 跨 1,000 次请求的连续性、双 worker 并发与进程回收。PIE 分别验证源码目录和本地路径仓库安装，并用新 PHP 进程检查自动加载。
+The [Swoole matrix script](tests/swoole/matrix.py) intersects each upstream tag's `require.php` constraint with the target PHP versions and runs four concurrent threads on the highest compatible version per series. Linux FPM tests use FastCGI to check counter continuity over 1,000 requests to one worker, concurrent requests to two workers and worker recycling. PIE tests cover installation from source and from a local path repository, checking automatic loading in a fresh PHP process.
 
-### 正确性与覆盖率
+### Correctness and coverage
 
-- PHPT 覆盖不可变对象、异常、比较、JSON、日期边界、PDO SQLite、签名与类型转换。每版对照 4,096 组 Go 样例和 5,120 个逐字节变异，反向将 4,096 个 ID 交给 Go 校验。
-- 原生测试使用 ASan、UBSan、真实 fork 和 8 个线程，检查计数器回绕与初始化竞争。CI 另跑 100 万轮确定性随机输入与变异、1 亿次生成和编解码，记录峰值 RSS。Linux PHP 每组额外生成 2,000 万个 ID，检查计数和存活内存增长。
-- GCC gcov 分开统计原生核心与 PHP 8.4 扩展。核心要求行与分支均为 100%。扩展层包含 Zend 宏，要求行覆盖至少 95%、实际执行过的分支至少 80%、分支触达至少 90%。独立夹具模拟读错误、随机源失败、并发初始化和 PID 缓存不可用。
-- [IDE 声明](stubs/xid.stub.php)仅供索引，应用运行时不要加载。CI 通过反射比对原生签名，并以 PHPStan level 9 检查调用方式。
+- PHPT covers immutability, exceptions, comparisons, JSON, date boundaries, PDO SQLite, signatures and type coercion. Each PHP version checks 4,096 Go vectors and 5,120 single-byte mutations. Go then verifies 4,096 PHP-generated IDs.
+- Native tests use ASan, UBSan, real forks and eight threads to check counter wraparound and concurrent initialization. CI runs one million deterministic fuzz cases with mutations for both the default and scalar implementations. It also runs 100 million generation and codec iterations and records peak RSS. Each Debian PHP job generates 20 million additional IDs to check counters and growth in live memory.
+- GCC gcov reports the native core and PHP 8.4 extension separately. The core requires 100% line and branch coverage. The extension includes expanded Zend macros and requires 95% line coverage, 80% of branches taken at least once and 90% of branches reached. Separate fixtures simulate read errors, entropy failures, competing initializers and an unavailable PID cache.
+- The [IDE stub](stubs/xid.stub.php) is for indexing only. Keep it out of the application autoloader. CI checks signatures against the native extension through reflection and analyzes call sites with PHPStan level 9.
 
-### 性能
+### Performance
 
-Actions 摘要展示同一环境下 PHP 与 Go `rs/xid v1.6.0` 的生成、直接生成文本、编码和解析耗时。各平台分别预热一万次，交替测 10 轮，每轮 20 万次，取中位数。Linux 和 Windows 绑定单核，macOS 使用单线程。通信和校验不计时。详情、逐轮数据和 FPM / Swoole 往返延迟见各任务的 JSON 附件。共享 runner 的耗时仅用于比较趋势。
+The [CI benchmark](bench/compare/main.php) runs **ext-xid 0.2.1** alongside **ext-xid 0.2.0** (commit `4419415`) and **Go rs/xid v1.6.0** in each round. It measures ID generation, direct text generation, encoding and parsing. Each implementation warms up for 10,000 calls per operation. The benchmark rotates all six execution orders over 12 rounds of 200,000 calls per operation and reports medians.
 
-[0.1.0 历史基准](bench/RESULTS.md)和[早期选型实验](docs/evaluation.md)仅供参考。
+Linux and Windows pin the benchmark to one CPU. macOS uses a single thread. Timing excludes communication and verification. See the Actions summaries and per-job JSON artifacts for samples and FPM or Swoole round-trip latencies. Shared runner timings are useful for tracking trends.
 
-### 本地基础检查
+### Local checks
 
-在源码根目录用 Bash、GCC、Python 3、Composer 和 Docker 执行。完整矩阵、压力测试和正式基准由 CI 负责。
+Run these commands from the repository root on Linux with Bash, GCC, Python 3, Composer and Docker. CI runs the full matrix, stress workloads and benchmarks.
 
 ```bash
 tests/native/run.sh reports/core
@@ -128,6 +135,6 @@ composer install
 tests/static/run.sh
 ```
 
-## 许可
+## License
 
-[MIT](LICENSE)，保留 rs/xid 的原始版权声明。
+[MIT](LICENSE), retaining the original rs/xid copyright notice.

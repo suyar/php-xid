@@ -26,6 +26,10 @@ timeout "$limit" ./sanitized | tee "$report/sanitizers.log"
 cc "${flags[@]}" "${san[@]}" "$src/fuzz.c" -o fuzz
 timeout "$limit" ./fuzz "$fuzz_cases" | tee "$report/fuzz.log"
 
+# Exercise the scalar fallback against the same independent oracle.
+cc "${flags[@]}" "${san[@]}" -DXID_FORCE_SCALAR "$src/fuzz.c" -o fuzz-scalar
+timeout "$limit" ./fuzz-scalar "$fuzz_cases" | tee "$report/fuzz-scalar.log"
+
 # Measure RSS outside the sanitizer runtime, which maintains its own allocator.
 cc "${flags[@]}" -O2 "$src/stress.c" -o stress
 timeout "$limit" ./stress "$stress_ids" | tee "$report/stress.log"

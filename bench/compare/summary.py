@@ -7,19 +7,35 @@ from pathlib import Path
 
 def render(report):
     mode = "ZTS" if report["zts"] else "NTS"
-    title = "冒烟测试" if report["smoke"] else "对照基准"
-    cpu = "未绑定 CPU" if report["cpu"] is None else f'绑定 CPU {report["cpu"]}'
-    print(f'### PHP {report["php"]} {mode} 与 Go {title}\n')
-    print(f'ext-xid {report["xid"]}，{report["go"]}，rs/xid {report["go_xid"]}，'
-          f'{report["os"]} {report["arch"]}，{cpu}。每项预热 {report["warmup"]:,} 次，'
-          f'交替先后顺序测 {report["rounds"]} 轮，每轮 {report["iterations"]:,} 次。\n')
-    print("| 操作 | PHP ns/次 | Go ns/次 | 耗时 PHP/Go | PHP 次/秒 | Go 次/秒 |")
-    print("| --- | ---: | ---: | ---: | ---: | ---: |")
+    title = "smoke test" if report["smoke"] else "benchmark"
+    cpu = "CPU unpinned" if report["cpu"] is None else f'pinned to CPU {report["cpu"]}'
+    baseline = report.get("baseline_xid")
+    versions = f'ext-xid {report["xid"]}'
+    if baseline:
+        versions += f" vs baseline {baseline}"
+    print(f'### PHP {report["php"]} {mode} and Go {title}\n')
+    print(f'{versions}, {report["go"]}, rs/xid {report["go_xid"]}, {report["os"]} {report["arch"]}, {cpu}. '
+          f'After {report["warmup"]:,} warmup calls, each operation runs {report["rounds"]} rounds '
+          f'of {report["iterations"]:,} iterations in rotating order.\n')
+    headers = ["Operation", "PHP ns/op"]
+    if baseline:
+        headers += ["Baseline ns/op", "PHP vs baseline"]
+    headers += ["Go ns/op", "PHP/Go time", "PHP ops/s", "Go ops/s"]
+    print("| " + " | ".join(headers) + " |")
+    print("| --- |" + " ---: |" * (len(headers) - 1))
     for op, result in report["operations"].items():
         php, go = result["php"], result["go"]
-        print(f'| {op} | {php["median_ns"]:.2f} | {go["median_ns"]:.2f} | '
-              f'{result["php_over_go"]:.2f}× | {php["ops_per_second"]:,} | {go["ops_per_second"]:,} |')
-    print("\n耗时取每轮平均值的中位数，包含循环和 API 调用，进程启动、通信及校验不计时。\n")
+        row = [op, f'{php["median_ns"]:.2f}']
+        if baseline:
+            row += [f'{result["baseline"]["median_ns"]:.2f}', f'{result["php_over_baseline"] - 1:+.1%}']
+        row += [f'{go["median_ns"]:.2f}', f'{result["php_over_go"]:.2f}×',
+                f'{php["ops_per_second"]:,}', f'{go["ops_per_second"]:,}']
+        print("| " + " | ".join(row) + " |")
+    print("\nTimes are medians of round averages, including loops and API calls. "
+          "Startup, IPC and validation are excluded.")
+    if baseline:
+        print("A negative change means less time per operation.")
+    print()
 
 
 if __name__ == "__main__":

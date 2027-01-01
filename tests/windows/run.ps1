@@ -10,7 +10,8 @@ Set-Location "$PSScriptRoot/../.."
 $reports = (New-Item -ItemType Directory -Force reports).FullName
 
 # php/php-windows-builder creates one subdirectory with the matching PHP and SDK.
-$builds = @(Get-ChildItem "$env:RUNNER_TEMP/xid-build" -Directory)
+$builds = @(Get-ChildItem "$env:RUNNER_TEMP/xid-build" -Directory |
+    Where-Object { Test-Path "$($_.FullName)/php-bin/php.exe" })
 if ($builds.Count -ne 1) { throw 'Expected exactly one PHP build directory' }
 $build = $builds[0].FullName
 $release = if ($Mode -eq 'ts') { 'Release_TS' } else { 'Release' }
@@ -40,5 +41,32 @@ Get-Content "$build/php-ids" | & $oracle verify
 Copy-Item $dll -Destination $reports
 
 & $php @options bench/cli.php | Tee-Object -FilePath "$reports/cli.json"
-python bench/compare/run.py $Version --extension $dll --php $php > "$reports/compare.json"
+
+# Reuse the builder's generated task.bat, VS toolset and PHP SDK. A fresh sibling
+# directory shares ..\deps but cannot pick up objects from the current release.
+$compare = @()
+if ($env:XID_BASELINE_DIR) {
+    $old = (New-Item -ItemType Directory -Path "$build-baseline").FullName
+    foreach ($file in 'config.w32', 'xid.c', 'php_xid.h', 'xid_core.h') {
+        Copy-Item "$env:XID_BASELINE_DIR/$file" -Destination $old
+    }
+    Copy-Item "$build/task.bat" -Destination $old
+    $vs = Get-VsVersion -PhpVersion $Version
+    $toolset = if ($vs.vs -ne 'vs18') { '-s', $vs.toolset }
+    $originalPath = $env:PATH
+    Push-Location $old
+    try {
+        $env:PATH = "$build\..\deps\bin;$build\php-dev;$build\php-bin;$build\php-sdk\msys2;$build\php-sdk\bin;$originalPath"
+        & "$build/php-sdk/phpsdk-starter.bat" -c $vs.vs -a x64 @toolset -t task.bat |
+            Tee-Object -FilePath "$reports/baseline-build.log"
+    } finally {
+        $env:PATH = $originalPath
+        Pop-Location
+    }
+    $baseline = (Get-Item "$old/x64/$release/php_xid.dll").FullName
+    $previous = & $php -n -d "extension=$baseline" -r 'echo phpversion("xid");'
+    if ($previous -ne '0.2.0') { throw "Unexpected baseline version $previous" }
+    $compare = @('--baseline', $baseline)
+}
+python bench/compare/run.py $Version --extension $dll --php $php @compare > "$reports/compare.json"
 python bench/compare/summary.py "$reports/compare.json" >> $env:GITHUB_STEP_SUMMARY

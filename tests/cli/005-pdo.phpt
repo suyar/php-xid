@@ -1,6 +1,7 @@
 --TEST--
 PDO round-trip through nullable text and binary columns
 --EXTENSIONS--
+pdo
 pdo_sqlite
 --FILE--
 <?php

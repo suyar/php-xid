@@ -57,6 +57,7 @@ static void xid_init_pid_cache(void)
 }
 #endif
 
+#ifndef PHP_WIN32
 static inline int xid_current_pid(void)
 {
 #if defined(__linux__) && defined(MADV_WIPEONFORK)
@@ -69,12 +70,9 @@ static inline int xid_current_pid(void)
         return pid;
     }
 #endif
-#ifdef PHP_WIN32
-    return (int)GetCurrentProcessId();
-#else
     return getpid();
-#endif
 }
+#endif
 
 #ifdef PHP_WIN32
 static bool xid_host_hash(PHP_SHA256_CTX *hash)
@@ -212,11 +210,11 @@ static inline xid_object *xid_from_obj(zend_object *obj)
     return (xid_object *)((char *)obj - offsetof(xid_object, std));
 }
 
-static zend_object *xid_create(zend_class_entry *ce)
+static inline zend_object *xid_create(zend_class_entry *ce)
 {
+    /* Even a final class may need an extra Zend property guard slot. */
     xid_object *id = zend_object_alloc(sizeof(*id), ce);
     zend_object_std_init(&id->std, ce);
-    /* Final internal class with no declared or dynamic properties. */
     id->std.handlers = &xid_handlers;
     return &id->std;
 }
@@ -261,6 +259,19 @@ PHP_METHOD(Xid_Id, __construct)
     zend_throw_error(NULL, "Use an Xid\\Id factory method");
 }
 
+static inline uint32_t xid_unix_seconds(void)
+{
+#ifdef PHP_WIN32
+    /* UTC, in 100 ns ticks since 1601. Only whole seconds are encoded. */
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t ticks = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    return (uint32_t)(ticks / UINT64_C(10000000) - UINT64_C(11644473600));
+#else
+    return (uint32_t)time(NULL);
+#endif
+}
+
 static inline void xid_generate(INTERNAL_FUNCTION_PARAMETERS, bool text)
 {
     zend_long seconds = 0;
@@ -270,16 +281,23 @@ static inline void xid_generate(INTERNAL_FUNCTION_PARAMETERS, bool text)
         Z_PARAM_LONG_OR_NULL(seconds, now)
     ZEND_PARSE_PARAMETERS_END();
 
+#ifdef PHP_WIN32
+    /* No fork on Windows. Only the first use needs to read the OS PID. */
+    if (UNEXPECTED(xid_owner(&generator) <= 0)
+            && !xid_initialize((int)GetCurrentProcessId())) {
+#else
     int pid = xid_current_pid();
     if (UNEXPECTED(xid_owner(&generator) != pid)
             && !xid_initialize(pid)) {
+#endif
         RETURN_THROWS();
     }
-    uint32_t timestamp = now ? (uint32_t)time(NULL) : (uint32_t)seconds;
+    uint32_t timestamp = now ? xid_unix_seconds() : (uint32_t)seconds;
     if (text) {
-        uint8_t raw[XID_BYTES];
-        xid_next(&generator, timestamp, raw);
-        RETURN_STR(xid_string(raw));
+        zend_string *s = zend_string_alloc(XID_CHARS, 0);
+        xid_next_text(&generator, timestamp, ZSTR_VAL(s));
+        ZSTR_VAL(s)[XID_CHARS] = '\0';
+        RETURN_STR(s);
     }
     zend_object *obj = xid_create(xid_ce);
     xid_next(&generator, timestamp, xid_from_obj(obj)->raw);

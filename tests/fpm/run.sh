@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 version=${1:?Usage: tests/fpm/run.sh PHP_VERSION}
 docker run --rm --network none -v "$PWD:/src:ro" -w /tmp/xid "php:$version-fpm" sh -ec '
+    cat /etc/os-release
+    . /etc/os-release
+    test "$ID" = debian
     cp /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h .
     (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {
         cat build.log

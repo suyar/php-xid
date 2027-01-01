@@ -50,7 +50,9 @@ jobs:
           if-no-files-found: error
 
   php:
-    name: PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, FPM and PIE
+    name: Debian / PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, FPM and PIE
+    env:
+      XID_BASELINE_DIR: ${{ github.workspace }}/baseline
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -61,6 +63,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - &baseline
+        name: Check out the benchmark baseline (ext-xid 0.2.0)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 44194154ca542f76f3d168a8fbe5c92c752b5fc5
+          path: baseline
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -81,26 +90,24 @@ jobs:
           grep '^{' reports/fpm.log > reports/fpm.json
       - name: Install with PIE and verify automatic loading
         run: tests/pie/run.sh "${{ matrix.php }}" 2>&1 | tee reports/pie.log
-      - name: Historical PHP and APCu comparisons
-        if: github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-24.04'
-        run: |
-          tests/probe/run.sh "${{ matrix.php }}" --bench
-          tests/probe/run-apcu.sh "${{ matrix.php }}" --bench
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: php-${{ matrix.php }}-${{ matrix.os }}
+          name: php-${{ matrix.php }}-debian-${{ runner.arch }}
           path: reports
           if-no-files-found: error
 
-  macos:
-    name: macOS ARM64 / PHP ${{ matrix.php }}
-    runs-on: macos-15
+  platform:
+    name: ${{ matrix.platform }} / PHP ${{ matrix.php }}
+    runs-on: ${{ matrix.platform == 'macos-arm64' && 'macos-15' || 'ubuntu-24.04' }}
+    env:
+      XID_BASELINE_DIR: ${{ github.workspace }}/baseline
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         php: ['8.2', '8.3', '8.4', '8.5', '8.6']
+        platform: [macos-arm64, ubuntu-x64, alpine-x64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,24 +116,37 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: tests/reference/go.sum
+      - *baseline
       - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        if: matrix.platform != 'alpine-x64'
         with:
           php-version: ${{ matrix.php }}
           extensions: pdo_sqlite
           coverage: none
       - name: Build, PHPT, Go interoperability and benchmarks
         run: |
-          tests/platform/run.sh "${{ matrix.php }}"
+          if [[ "${{ matrix.platform }}" == alpine-x64 ]]; then
+            XID_PHP_STRESS_IDS=20000000 tests/platform/alpine.sh "${{ matrix.php }}"
+          else
+            tests/platform/run.sh "${{ matrix.php }}"
+          fi
           python3 bench/compare/summary.py reports/compare.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Ubuntu FPM lifecycle and FastCGI benchmark
+        if: matrix.platform == 'ubuntu-x64'
+        run: |
+          tests/fpm/ubuntu.sh "${{ matrix.php }}" "$RUNNER_TEMP/xid.so" 2>&1 | tee reports/fpm.log
+          grep '^{' reports/fpm.log > reports/fpm.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: php-${{ matrix.php }}-macos-arm64
+          name: php-${{ matrix.php }}-${{ matrix.platform }}
           path: reports
           if-no-files-found: error
 
   windows:
     name: Windows x64 / PHP ${{ matrix.php }} ${{ matrix.ts }}
+    env:
+      XID_BASELINE_DIR: ${{ github.workspace }}/baseline
     runs-on: ${{ matrix.php == '8.6' && 'windows-2025-vs2026' || 'windows-2022' }}
     timeout-minutes: 35
     strategy:
@@ -142,6 +162,7 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: tests/reference/go.sum
+      - *baseline
       - uses: php/php-windows-builder/extension@33b3ccd6bfdf50bbd7b2e2f4cd3e9028511100d7
         with:
           php-version: ${{ matrix.php }}

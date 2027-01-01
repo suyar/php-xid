@@ -13,18 +13,31 @@ trap 'rm -rf "$work"' EXIT
 GOWORK=off CGO_ENABLED=0 GOOS=linux go -C tests/reference build -mod=readonly \
     -o "$work/go-xid" ../../bench/compare/main.go
 
-docker run --rm --network none -v "$PWD:/src:ro" -v "$work:/compare:ro" \
+baseline=()
+if [[ -n ${XID_BASELINE_DIR:-} ]]; then
+    baseline=(-v "$(cd "$XID_BASELINE_DIR" && pwd):/baseline:ro")
+fi
+docker run --rm --network none -v "$PWD:/src:ro" -v "$work:/compare:ro" "${baseline[@]}" \
     -w /tmp/xid "php:$1-cli" sh -ec '
-        cp /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h .
-        (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {
-            cat build.log >&2
-            exit 1
-        }
-        # The Go child inherits the same one-CPU affinity as PHP.
+        build_extension() (
+            mkdir "$2"
+            cd "$2"
+            cp "$1/config.m4" "$1/xid.c" "$1/php_xid.h" "$1/xid_core.h" .
+            (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {
+                cat build.log >&2
+                exit 1
+            }
+        )
+        build_extension /src current
+        if [ -d /baseline ]; then
+            build_extension /baseline previous
+            set -- "$@" "$PWD/previous/modules/xid.so"
+        fi
+        # Both children inherit the same one-CPU affinity as PHP.
         allowed=$(awk "/^Cpus_allowed_list:/ {print \$2}" /proc/self/status)
         cpu=${allowed%%[-,]*}
-        exec taskset -c "$cpu" php -n -d display_errors=stderr -d extension="$PWD/modules/xid.so" \
-            /src/bench/compare/main.php "$1" /compare/go-xid "$cpu" "$2"
+        exec taskset -c "$cpu" php -n -d display_errors=stderr -d extension="$PWD/current/modules/xid.so" \
+            /src/bench/compare/main.php "$1" /compare/go-xid "$cpu" "$2" "${3:-}"
     ' sh "$1" "${2:-}" > "$work/compare.json"
 
 python3 bench/compare/summary.py "$work/compare.json" >&2

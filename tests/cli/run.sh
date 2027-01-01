@@ -11,6 +11,9 @@ go -C tests/reference build -mod=readonly -o "$work/oracle" .
 
 docker run --rm --network none -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS:-10000}" -v "$PWD:/src:ro" -v "$work:/cases" \
     -w /tmp/xid "php:$version-cli" sh -ec '
+        cat /etc/os-release
+        . /etc/os-release
+        test "$ID" = debian
         cp /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h .
         cp -r /src/tests/cli tests
         (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {

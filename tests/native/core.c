@@ -109,6 +109,12 @@ static void check_fields(void)
     assert(memcmp(raw, sample, XID_BYTES) == 0);
     assert(xid_u32(raw) == 1300816219 && xid_u24(raw + 9) == 4271561);
 
+    char direct[XID_CHARS], expected[XID_CHARS];
+    atomic_store(&g.counter, 0x412dc8);
+    xid_next_text(&g, 1300816219, direct);
+    xid_encode(expected, raw);
+    assert(memcmp(direct, expected, XID_CHARS) == 0);
+
     // Ownership uses the full PID, even when the two encoded bytes coincide.
     assert(xid_claim(&g, pid + 65536));
     xid_publish(&g, pid + 65536, sample + 4, (uint16_t) pid, 0xfffffe);
@@ -122,6 +128,10 @@ static void check_fields(void)
     atomic_store(&g.counter, UINT32_MAX);
     xid_next(&g, 2, raw);
     assert(g.counter == 0 && xid_u24(raw + 9) == 0);
+    atomic_store(&g.counter, UINT32_MAX);
+    xid_next_text(&g, 2, direct);
+    xid_encode(expected, raw);
+    assert(memcmp(direct, expected, XID_CHARS) == 0);
 }
 
 static void check_fork(bool published)

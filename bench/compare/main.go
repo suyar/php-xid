@@ -3,11 +3,13 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"time"
 
 	"github.com/rs/xid"
@@ -16,6 +18,7 @@ import (
 // Retain each result, including allocated strings, across loop iterations.
 var lastID xid.ID
 var lastText string
+var varied [256]string
 
 var epoch = time.Now()
 var clock = func() int64 { return time.Since(epoch).Nanoseconds() }
@@ -25,6 +28,7 @@ func measure(op string, n int, sample string) {
 	if err != nil {
 		panic(err)
 	}
+	raw := id.Bytes()
 	before := xid.New().Counter()
 	start := clock()
 	switch op {
@@ -44,6 +48,14 @@ func measure(op string, n int, sample string) {
 		for i := 0; i < n; i++ {
 			lastID, err = xid.FromString(sample)
 		}
+	case "fromStringVaried":
+		for i := 0; i < n; i++ {
+			lastID, err = xid.FromString(varied[i&255])
+		}
+	case "fromBytes":
+		for i := 0; i < n; i++ {
+			lastID, err = xid.FromBytes(raw)
+		}
 	default:
 		panic("unknown operation")
 	}
@@ -51,7 +63,7 @@ func measure(op string, n int, sample string) {
 	if err != nil {
 		panic(err)
 	}
-	if op == "generate" || op == "fromString" {
+	if op != "generateString" && op != "encode" {
 		lastText = lastID.String()
 	}
 	fmt.Println(ns, before, lastText)
@@ -69,6 +81,12 @@ func xidVersion() string {
 
 func main() {
 	runtime.GOMAXPROCS(1)
+	for i := range varied {
+		digest := sha256.Sum256([]byte(strconv.Itoa(i)))
+		var id xid.ID
+		copy(id[:], digest[:])
+		varied[i] = id.String()
+	}
 	fmt.Println(runtime.Version(), xidVersion())
 	in := bufio.NewReader(os.Stdin)
 	for {
@@ -78,6 +96,9 @@ func main() {
 			return
 		} else if err != nil {
 			panic(err)
+		}
+		if op == "quit" {
+			return
 		}
 		measure(op, n, sample)
 	}
