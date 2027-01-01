@@ -42,8 +42,11 @@ def main():
     here = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as work:
         go = Path(work) / ("go-xid.exe" if os.name == "nt" else "go-xid")
+        sources = [here / "main.go"]
+        if os.name == "nt":
+            sources.append(here / "clock_windows.go")
         subprocess.run(
-            ["go", "build", "-mod=readonly", "-o", go, here / "main.go"],
+            ["go", "build", "-mod=readonly", "-o", go, *sources],
             cwd=here.parents[1] / "tests/reference",
             env=dict(os.environ, GOWORK="off", CGO_ENABLED="0"), check=True,
         )

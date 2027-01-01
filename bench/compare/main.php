@@ -89,8 +89,11 @@ for ($round = 0; $round <= $rounds; ++$round) {
                 'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
                 'encode', 'fromString' => $last === SAMPLE,
             };
-            if (!$valid || $ns <= 0) {
-                throw new RuntimeException("Invalid $lang $op sample");
+            if (!$valid) {
+                throw new RuntimeException("Invalid $lang $op result in round $round (start $before, count $n)");
+            }
+            if ($ns <= 0) {
+                throw new RuntimeException("Nonpositive $lang $op duration in round $round ($ns ns)");
             }
             if ($round > 0) {
                 $samples[$op][$lang][] = $ns / $n;

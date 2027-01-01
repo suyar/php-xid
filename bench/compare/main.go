@@ -17,13 +17,16 @@ import (
 var lastID xid.ID
 var lastText string
 
+var epoch = time.Now()
+var clock = func() int64 { return time.Since(epoch).Nanoseconds() }
+
 func measure(op string, n int, sample string) {
 	id, err := xid.FromString(sample)
 	if err != nil {
 		panic(err)
 	}
 	before := xid.New().Counter()
-	start := time.Now()
+	start := clock()
 	switch op {
 	case "generate":
 		for i := 0; i < n; i++ {
@@ -44,7 +47,7 @@ func measure(op string, n int, sample string) {
 	default:
 		panic("unknown operation")
 	}
-	ns := time.Since(start).Nanoseconds()
+	ns := clock() - start
 	if err != nil {
 		panic(err)
 	}
