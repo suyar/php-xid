@@ -134,6 +134,32 @@ static void check_fields(void)
     assert(memcmp(direct, expected, XID_CHARS) == 0);
 }
 
+static void check_packed_fields(void)
+{
+    // Exercise both sides of the PID split, unaligned writes and counter wrap.
+    const uint8_t machine[] = {0xff, 0x00, 0x81};
+    const uint16_t pids[] = {0, 0x00ff, 0xff00, 0xffff};
+    xid_generator g = {0};
+    for (size_t i = 0; i < sizeof(pids) / sizeof(pids[0]); ++i) {
+        uint8_t expected[] = {0x80, 0, 0, 1, 0xff, 0, 0x81, pids[i] >> 8,
+                              (uint8_t)pids[i], 0, 0, 0};
+        _Alignas(8) uint8_t buf[XID_BYTES + 2];
+        memset(buf, 0xa5, sizeof(buf));
+        xid_publish(&g, 123, machine, pids[i], 0x00ffffff);
+        xid_next(&g, 0x80000001, buf + 1);
+        assert(buf[0] == 0xa5 && buf[XID_BYTES + 1] == 0xa5);
+        assert(memcmp(buf + 1, expected, XID_BYTES) == 0);
+        char direct[XID_CHARS], encoded[XID_CHARS];
+        for (uint32_t bits = 0; bits < 4; ++bits) {
+            xid_next_text(&g, 0x80000000 | bits, direct);
+            expected[3] = bits;
+            expected[11] = bits + 1;
+            xid_encode(encoded, expected);
+            assert(memcmp(direct, encoded, XID_CHARS) == 0);
+        }
+    }
+}
+
 static void check_fork(bool published)
 {
     xid_generator g = {0};
@@ -196,6 +222,7 @@ int main(void)
 {
     check_codec();
     check_fields();
+    check_packed_fields();
     check_lost_claim();
     check_fork(false);
     check_fork(true);

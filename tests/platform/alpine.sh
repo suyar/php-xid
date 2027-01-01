@@ -2,10 +2,18 @@
 # One Alpine/musl image provides both PHP CLI and FPM for a matrix entry.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-version=${1:?Usage: XID_BASELINE_DIR=/path/to/previous/source tests/platform/alpine.sh PHP_VERSION}
+version=${1:?Usage: tests/platform/alpine.sh PHP_VERSION}
 [[ $version =~ ^8\.[2-6]$ ]] || exit 2
-baseline=$(cd "${XID_BASELINE_DIR:?Set XID_BASELINE_DIR to the baseline checkout}" && pwd)
-mkdir -p reports
+mounts=()
+if [[ -n ${XID_BASELINE_DIR:-} ]]; then
+    mounts+=(-v "$(cd "$XID_BASELINE_DIR" && pwd):/baseline:ro")
+fi
+if [[ -n ${XID_REFERENCE_DIR:-} ]]; then
+    mounts+=(-v "$(cd "$XID_REFERENCE_DIR" && pwd):/reference:ro")
+fi
+report=${XID_REPORT_DIR:-reports}
+mkdir -p "$report"
+report=$(cd "$report" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -18,7 +26,7 @@ go -C tests/reference build -mod=readonly -o "$work/go-xid" ../../bench/compare/
 allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
 cpu=${allowed%%[-,]*}
 docker run --rm --cpuset-cpus "$cpu" -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS:-10000}" \
-    -v "$PWD:/src:ro" -v "$baseline:/baseline:ro" -v "$work:/tools:ro" -v "$PWD/reports:/reports" \
+    -v "$PWD:/src:ro" "${mounts[@]}" -v "$work:/tools:ro" -v "$report:/reports" \
     -w /tmp/xid "php:$version-fpm-alpine" sh -ec '
         cat /etc/os-release | tee /reports/os-release
         . /etc/os-release
@@ -39,7 +47,14 @@ docker run --rm --cpuset-cpus "$cpu" -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS
             }
         )
         build_extension /src current
-        build_extension /baseline previous
+        if [ -d /baseline ]; then
+            build_extension /baseline previous
+            previous="$PWD/previous/modules/xid.so"
+        fi
+        if [ -d /reference ]; then
+            build_extension /reference reference
+            reference="$PWD/reference/modules/xid.so"
+        fi
         ext="$PWD/current/modules/xid.so"
         php -n -d extension="$ext" --ri xid
         (
@@ -68,7 +83,7 @@ docker run --rm --cpuset-cpus "$cpu" -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS
         php -n -d extension="$ext" /src/bench/cli.php > /reports/cli.json
         cat /reports/cli.json
         php -n -d display_errors=stderr -d extension="$ext" /src/bench/compare/main.php \
-            "$1" /tools/go-xid "$2" --full "$ext" "$PWD/previous/modules/xid.so" > /reports/compare.json
+            "$1" /tools/go-xid "$2" --full "$ext" "${previous:-}" "${reference:-}" > /reports/compare.json
 
         cp /src/tests/fpm/worker.php /tmp/xid/worker.php
         cp /src/tests/bench.inc /tmp/bench.inc
@@ -81,4 +96,4 @@ docker run --rm --cpuset-cpus "$cpu" -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS
         grep "^{" /reports/fpm.log > /reports/fpm.json
     ' sh "$version" "$cpu"
 
-python3 bench/compare/summary.py reports/compare.json
+python3 bench/compare/summary.py "$report/compare.json"

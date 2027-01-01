@@ -42,13 +42,13 @@ Copy-Item $dll -Destination $reports
 
 & $php @options bench/cli.php | Tee-Object -FilePath "$reports/cli.json"
 
-# Reuse the builder's generated task.bat, VS toolset and PHP SDK. A fresh sibling
-# directory shares ..\deps but cannot pick up objects from the current release.
-$compare = @()
-if ($env:XID_BASELINE_DIR) {
-    $old = (New-Item -ItemType Directory -Path "$build-baseline").FullName
+# Build each comparison DLL in its own sibling directory, sharing the SDK and ..\deps.
+function New-XidComparisonDll {
+    param([string] $Label, [string] $SourceDir, [string] $ExpectedVersion)
+
+    $old = (New-Item -ItemType Directory -Path "$build-$Label").FullName
     foreach ($file in 'config.w32', 'xid.c', 'php_xid.h', 'xid_core.h') {
-        Copy-Item "$env:XID_BASELINE_DIR/$file" -Destination $old
+        Copy-Item "$SourceDir/$file" -Destination $old
     }
     Copy-Item "$build/task.bat" -Destination $old
     $vs = Get-VsVersion -PhpVersion $Version
@@ -58,15 +58,23 @@ if ($env:XID_BASELINE_DIR) {
     try {
         $env:PATH = "$build\..\deps\bin;$build\php-dev;$build\php-bin;$build\php-sdk\msys2;$build\php-sdk\bin;$originalPath"
         & "$build/php-sdk/phpsdk-starter.bat" -c $vs.vs -a x64 @toolset -t task.bat |
-            Tee-Object -FilePath "$reports/baseline-build.log"
+            Tee-Object -FilePath "$reports/$Label-build.log" | Out-Host
     } finally {
         $env:PATH = $originalPath
         Pop-Location
     }
-    $baseline = (Get-Item "$old/x64/$release/php_xid.dll").FullName
-    $previous = & $php -n -d "extension=$baseline" -r 'echo phpversion("xid");'
-    if ($previous -ne '0.2.0') { throw "Unexpected baseline version $previous" }
-    $compare = @('--baseline', $baseline)
+    $builtDll = (Get-Item "$old/x64/$release/php_xid.dll").FullName
+    $previous = & $php -n -d "extension=$builtDll" -r 'echo phpversion("xid");'
+    if ($previous -ne $ExpectedVersion) { throw "Expected $Label $ExpectedVersion, got $previous" }
+    return $builtDll
+}
+
+$compare = @()
+if ($env:XID_BASELINE_DIR) {
+    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.2.1'))
+}
+if ($env:XID_REFERENCE_DIR) {
+    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.2.0'))
 }
 python bench/compare/run.py $Version --extension $dll --php $php @compare > "$reports/compare.json"
 python bench/compare/summary.py "$reports/compare.json" >> $env:GITHUB_STEP_SUMMARY

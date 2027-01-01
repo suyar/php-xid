@@ -33,26 +33,59 @@ static inline uint32_t xid_u24(const uint8_t *p)
     return ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
 }
 
+/* Write the 96-bit value in network byte order, even to an unaligned buffer. */
+static inline void xid_store(uint8_t *raw, uint64_t high, uint32_t low)
+{
+#if defined(_MSC_VER)
+    high = _byteswap_uint64(high);
+    low = _byteswap_ulong(low);
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    high = __builtin_bswap64(high);
+    low = __builtin_bswap32(low);
+#elif !defined(__BYTE_ORDER__) || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+    for (int i = 0; i < 8; ++i) {
+        raw[i] = (uint8_t)(high >> (56 - i * 8));
+    }
+    for (int i = 0; i < 4; ++i) {
+        raw[8 + i] = (uint8_t)(low >> (24 - i * 8));
+    }
+    return;
+#endif
+    memcpy(raw, &high, 8);
+    memcpy(raw + 8, &low, 4);
+}
+
 /* Index ten bits at a time. memcpy keeps unaligned, byte-addressed buffers safe. */
 static char xid_pairs[1024][2];
 
-static inline void xid_encode_words(char *s, uint32_t w0, uint32_t w1, uint32_t w2)
+static inline void xid_encode_time(char *s, uint32_t w0)
 {
-    memcpy(s,      xid_pairs[w0 >> 22], 2);
-    memcpy(s + 2,  xid_pairs[(w0 >> 12) & 1023], 2);
-    memcpy(s + 4,  xid_pairs[(w0 >> 2) & 1023], 2);
-    memcpy(s + 6,  xid_pairs[((w0 << 8) | (w1 >> 24)) & 1023], 2);
-    memcpy(s + 8,  xid_pairs[(w1 >> 14) & 1023], 2);
-    memcpy(s + 10, xid_pairs[(w1 >> 4) & 1023], 2);
-    memcpy(s + 12, xid_pairs[((w1 << 6) | (w2 >> 26)) & 1023], 2);
-    memcpy(s + 14, xid_pairs[(w2 >> 16) & 1023], 2);
-    memcpy(s + 16, xid_pairs[(w2 >> 6) & 1023], 2);
-    memcpy(s + 18, xid_pairs[(w2 << 4) & 1023], 2);
+    memcpy(s,     xid_pairs[w0 >> 22], 2);
+    memcpy(s + 2, xid_pairs[(w0 >> 12) & 1023], 2);
+    memcpy(s + 4, xid_pairs[(w0 >> 2) & 1023], 2);
+}
+
+static inline void xid_encode_middle(char *s, uint32_t w0, uint32_t w1, uint32_t w2)
+{
+    memcpy(s,     xid_pairs[((w0 << 8) | (w1 >> 24)) & 1023], 2);
+    memcpy(s + 2, xid_pairs[(w1 >> 14) & 1023], 2);
+    memcpy(s + 4, xid_pairs[(w1 >> 4) & 1023], 2);
+    memcpy(s + 6, xid_pairs[((w1 << 6) | (w2 >> 26)) & 1023], 2);
+}
+
+static inline void xid_encode_tail(char *s, uint32_t w2)
+{
+    memcpy(s,     xid_pairs[(w2 >> 16) & 1023], 2);
+    memcpy(s + 2, xid_pairs[(w2 >> 6) & 1023], 2);
+    memcpy(s + 4, xid_pairs[(w2 << 4) & 1023], 2);
 }
 
 static inline void xid_encode(char *s, const uint8_t *p)
 {
-    xid_encode_words(s, xid_u32(p), xid_u32(p + 4), xid_u32(p + 8));
+    uint32_t w0 = xid_u32(p), w1 = xid_u32(p + 4), w2 = xid_u32(p + 8);
+    xid_encode_time(s, w0);
+    xid_encode_middle(s + 6, w0, w1, w2);
+    xid_encode_tail(s + 14, w2);
 }
 
 /* All valid values fit in five bits. Set the high bit on invalid bytes so a
@@ -134,15 +167,7 @@ static inline bool xid_decode(uint8_t *raw, const uint8_t *s, const uint8_t tabl
     /* Two 40-bit blocks plus the final 16 bits, in network byte order. */
     uint64_t high = (blocks[0] << 12) | (blocks[1] >> 28);
     uint32_t low = ((uint32_t)blocks[1] << 4) | (a << 11) | (b << 6) | (c << 1) | (d >> 4);
-# ifdef _MSC_VER
-    high = _byteswap_uint64(high);
-    low = _byteswap_ulong(low);
-# else
-    high = __builtin_bswap64(high);
-    low = __builtin_bswap32(low);
-# endif
-    memcpy(raw, &high, 8);
-    memcpy(raw + 8, &low, 4);
+    xid_store(raw, high, low);
 #else
     uint8_t invalid = xid_decode_block(raw, s, table);
     invalid |= xid_decode_block(raw + 5, s + 8, table);
@@ -161,7 +186,9 @@ typedef struct {
     _Atomic int owner;
     _Atomic uint32_t counter;
 #endif
-    uint8_t prefix[5];
+    uint32_t prefix;  /* Machine and the high PID byte. */
+    uint32_t pid_low; /* Low PID byte above the 24-bit counter. */
+    char middle[4][8];
 } xid_generator;
 
 /* Interlocked operations also cover PHP SDKs built with MSVC before C11 atomics. */
@@ -202,9 +229,13 @@ static inline bool xid_claim(xid_generator *g, int pid)
 static inline void xid_publish(xid_generator *g, int pid, const uint8_t machine[3],
                                uint16_t effective_pid, uint32_t seed)
 {
-    memcpy(g->prefix, machine, 3);
-    g->prefix[3] = effective_pid >> 8;
-    g->prefix[4] = effective_pid;
+    g->prefix = (xid_u24(machine) << 8) | (effective_pid >> 8);
+    g->pid_low = (uint32_t)effective_pid << 24;
+    /* Digits 6..13 contain two timestamp bits and 38 fixed machine/PID
+     * bits. Publish all four encodings with the rest of the process state. */
+    for (uint32_t i = 0; i < 4; ++i) {
+        xid_encode_middle(g->middle[i], i, g->prefix, g->pid_low);
+    }
 #ifdef _WIN32
     InterlockedExchange(&g->counter, (LONG)seed);
     InterlockedExchange(&g->owner, pid);
@@ -226,20 +257,17 @@ static inline uint32_t xid_increment(xid_generator *g)
 static inline void xid_next_text(xid_generator *g, uint32_t seconds, char *s)
 {
     uint32_t n = xid_increment(g);
-    xid_encode_words(s, seconds, xid_u32(g->prefix), ((uint32_t)g->prefix[4] << 24) | (n & 0xffffff));
+    xid_encode_time(s, seconds);
+    memcpy(s + 6, g->middle[seconds & 3], 8);
+    xid_encode_tail(s + 14, g->pid_low | (n & 0xffffff));
 }
 
 static inline void xid_next(xid_generator *g, uint32_t seconds, uint8_t *raw)
 {
     uint32_t n = xid_increment(g);
-    raw[0] = seconds >> 24;
-    raw[1] = seconds >> 16;
-    raw[2] = seconds >> 8;
-    raw[3] = seconds;
-    memcpy(raw + 4, g->prefix, sizeof(g->prefix));
-    raw[9] = n >> 16;
-    raw[10] = n >> 8;
-    raw[11] = n;
+    uint64_t high = ((uint64_t)seconds << 32) | g->prefix;
+    uint32_t low = g->pid_low | (n & 0xffffff);
+    xid_store(raw, high, low);
 }
 
 #endif

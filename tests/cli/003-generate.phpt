@@ -25,12 +25,16 @@ if (PHP_OS_FAMILY === 'Windows') {
 if ($host === false || $host === '') {
     $host = gethostname();
 }
+// PHP can read a finer clock than libc time() or Windows FILETIME.
+// Include a clock tick in the interval without allowing a whole second of skew.
 $start = time();
+usleep(30000);
 $first = Id::generate();
 $next = Id::fromString(Id::generateString(null));
 $end = time();
 foreach ([$first, $next] as $id) {
-    check($id->timestamp() >= $start && $id->timestamp() <= $end, 'clock');
+    $timestamp = $id->timestamp();
+    check($timestamp >= $start && $timestamp <= $end, "clock $timestamp outside [$start, $end]");
     check($id->pid() === $pid, 'effective PID');
     if ($host !== false && $host !== '') {
         check($id->machine() === substr(hash('sha256', $host, true), 0, 3), 'machine');

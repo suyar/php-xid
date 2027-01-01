@@ -191,7 +191,7 @@ static uint16_t xid_effective_pid(int pid)
 #endif
 }
 
-static bool xid_initialize(int pid)
+static ZEND_COLD zend_never_inline bool xid_initialize(int pid)
 {
     /* Keep all I/O and fallible operations outside the publication section. */
     uint8_t machine[3], seed[3];
@@ -210,28 +210,39 @@ static inline xid_object *xid_from_obj(zend_object *obj)
     return (xid_object *)((char *)obj - offsetof(xid_object, std));
 }
 
-static inline zend_object *xid_create(zend_class_entry *ce)
+static inline zend_object *xid_new(zend_class_entry *ce)
 {
-    /* Specialize the common allocation size, including the property guard.
-     * Let Zend determine the exact size even when guards are disabled. */
-    size_t size = sizeof(xid_object) + zend_object_properties_size(ce);
-    xid_object *id = size == sizeof(*id) ? emalloc(sizeof(*id)) : emalloc(size);
+    /* Id is final and declares no properties. The one slot in zend_object is
+     * needed only for a property guard. Keep both allocation sizes constant. */
+    ZEND_ASSERT(ce == xid_ce && ce->default_properties_count == 0);
+    xid_object *id = (ce->ce_flags & ZEND_ACC_USE_GUARDS)
+        ? emalloc(sizeof(*id)) : emalloc(sizeof(*id) - sizeof(zval));
     zend_object_std_init(&id->std, ce);
+#if PHP_VERSION_ID < 80300
     id->std.handlers = &xid_handlers;
-    memset(id->raw, 0, XID_BYTES);
+#endif
     return &id->std;
+}
+
+static zend_object *xid_create(zend_class_entry *ce)
+{
+    /* Factories and clones overwrite all 12 bytes. Zend's create_object
+     * callback must also be safe when no payload follows. */
+    zend_object *obj = xid_new(ce);
+    memset(xid_from_obj(obj)->raw, 0, XID_BYTES);
+    return obj;
 }
 
 static inline void xid_return_id(zval *return_value, const uint8_t *raw)
 {
-    zend_object *obj = xid_create(xid_ce);
+    zend_object *obj = xid_new(xid_ce);
     memcpy(xid_from_obj(obj)->raw, raw, XID_BYTES);
     ZVAL_OBJ(return_value, obj);
 }
 
 static zend_object *xid_clone(zend_object *original)
 {
-    zend_object *copy = xid_create(xid_ce);
+    zend_object *copy = xid_new(xid_ce);
     memcpy(xid_from_obj(copy)->raw, xid_from_obj(original)->raw, XID_BYTES);
     zend_objects_clone_members(copy, original);
     return copy;
@@ -275,15 +286,25 @@ static inline uint32_t xid_unix_seconds(void)
 #endif
 }
 
-static inline void xid_generate(INTERNAL_FUNCTION_PARAMETERS, bool text)
+static zend_never_inline bool xid_seconds_arg(zend_execute_data *execute_data, uint32_t *timestamp)
 {
     zend_long seconds = 0;
     bool now = true;
     ZEND_PARSE_PARAMETERS_START(0, 1)
         Z_PARAM_OPTIONAL
         Z_PARAM_LONG_OR_NULL(seconds, now)
-    ZEND_PARSE_PARAMETERS_END();
+    ZEND_PARSE_PARAMETERS_END_EX(return false);
+    *timestamp = now ? xid_unix_seconds() : (uint32_t)seconds;
+    return true;
+}
 
+static inline bool xid_prepare(zend_execute_data *execute_data, uint32_t *timestamp)
+{
+    if (EXPECTED(ZEND_NUM_ARGS() == 0)) {
+        *timestamp = xid_unix_seconds();
+    } else if (!xid_seconds_arg(execute_data, timestamp)) {
+        return false;
+    }
 #ifdef PHP_WIN32
     /* No fork on Windows. Only the first use needs to read the OS PID. */
     if (UNEXPECTED(xid_owner(&generator) <= 0)
@@ -293,28 +314,32 @@ static inline void xid_generate(INTERNAL_FUNCTION_PARAMETERS, bool text)
     if (UNEXPECTED(xid_owner(&generator) != pid)
             && !xid_initialize(pid)) {
 #endif
-        RETURN_THROWS();
+        return false;
     }
-    uint32_t timestamp = now ? xid_unix_seconds() : (uint32_t)seconds;
-    if (text) {
-        zend_string *s = zend_string_alloc(XID_CHARS, 0);
-        xid_next_text(&generator, timestamp, ZSTR_VAL(s));
-        ZSTR_VAL(s)[XID_CHARS] = '\0';
-        RETURN_STR(s);
-    }
-    zend_object *obj = xid_create(xid_ce);
-    xid_next(&generator, timestamp, xid_from_obj(obj)->raw);
-    ZVAL_OBJ(return_value, obj);
+    return true;
 }
 
 PHP_METHOD(Xid_Id, generate)
 {
-    xid_generate(INTERNAL_FUNCTION_PARAM_PASSTHRU, false);
+    uint32_t timestamp;
+    if (!xid_prepare(execute_data, &timestamp)) {
+        RETURN_THROWS();
+    }
+    zend_object *obj = xid_new(xid_ce);
+    xid_next(&generator, timestamp, xid_from_obj(obj)->raw);
+    ZVAL_OBJ(return_value, obj);
 }
 
 PHP_METHOD(Xid_Id, generateString)
 {
-    xid_generate(INTERNAL_FUNCTION_PARAM_PASSTHRU, true);
+    uint32_t timestamp;
+    if (!xid_prepare(execute_data, &timestamp)) {
+        RETURN_THROWS();
+    }
+    zend_string *s = zend_string_alloc(XID_CHARS, 0);
+    xid_next_text(&generator, timestamp, ZSTR_VAL(s));
+    ZSTR_VAL(s)[XID_CHARS] = '\0';
+    RETURN_STR(s);
 }
 
 static inline void xid_parse(zval *return_value, zend_string *text)
@@ -398,7 +423,7 @@ PHP_METHOD(Xid_Id, fromBytes)
 PHP_METHOD(Xid_Id, nil)
 {
     ZEND_PARSE_PARAMETERS_NONE();
-    xid_return_id(return_value, xid_nil);
+    RETURN_OBJ(xid_create(xid_ce));
 }
 
 #define XID_RAW() (xid_from_obj(Z_OBJ_P(ZEND_THIS))->raw)
@@ -562,6 +587,9 @@ PHP_MINIT_FUNCTION(xid)
     xid_handlers.offset = offsetof(xid_object, std);
     xid_handlers.clone_obj = xid_clone;
     xid_handlers.compare = xid_compare;
+#if PHP_VERSION_ID >= 80300
+    xid_ce->default_object_handlers = &xid_handlers;
+#endif
     return SUCCESS;
 }
 

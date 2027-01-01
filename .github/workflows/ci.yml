@@ -53,6 +53,7 @@ jobs:
     name: Debian / PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, FPM and PIE
     env:
       XID_BASELINE_DIR: ${{ github.workspace }}/baseline
+      XID_REFERENCE_DIR: ${{ github.workspace }}/reference
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -65,11 +66,18 @@ jobs:
         with:
           persist-credentials: false
       - &baseline
-        name: Check out the benchmark baseline (ext-xid 0.2.0)
+        name: Check out ext-xid 0.2.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c0adead09de61f0f8db9ebbab769f726b850db86
+          path: baseline
+          persist-credentials: false
+      - &reference
+        name: Check out ext-xid 0.2.0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 44194154ca542f76f3d168a8fbe5c92c752b5fc5
-          path: baseline
+          path: reference
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -102,6 +110,7 @@ jobs:
     runs-on: ${{ matrix.platform == 'macos-arm64' && 'macos-15' || 'ubuntu-24.04' }}
     env:
       XID_BASELINE_DIR: ${{ github.workspace }}/baseline
+      XID_REFERENCE_DIR: ${{ github.workspace }}/reference
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -117,6 +126,7 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: tests/reference/go.sum
       - *baseline
+      - *reference
       - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         if: matrix.platform != 'alpine-x64'
         with:
@@ -147,6 +157,7 @@ jobs:
     name: Windows x64 / PHP ${{ matrix.php }} ${{ matrix.ts }}
     env:
       XID_BASELINE_DIR: ${{ github.workspace }}/baseline
+      XID_REFERENCE_DIR: ${{ github.workspace }}/reference
     runs-on: ${{ matrix.php == '8.6' && 'windows-2025-vs2026' || 'windows-2022' }}
     timeout-minutes: 35
     strategy:
@@ -163,6 +174,7 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: tests/reference/go.sum
       - *baseline
+      - *reference
       - uses: php/php-windows-builder/extension@33b3ccd6bfdf50bbd7b2e2f4cd3e9028511100d7
         with:
           php-version: ${{ matrix.php }}

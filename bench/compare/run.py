@@ -37,6 +37,7 @@ def main():
     parser.add_argument("--php", default="php")
     parser.add_argument("--extension", required=True, type=Path)
     parser.add_argument("--baseline", type=Path, help="Previously built xid extension for the same PHP")
+    parser.add_argument("--reference", type=Path, help="Optional second comparison build for the same PHP")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
     extension = args.extension.resolve(strict=True).as_posix()
@@ -56,8 +57,8 @@ def main():
             args.version, go, pin_cpu(),
         ]
         command.extend(["--smoke" if args.smoke else "--full", extension])
-        if args.baseline:
-            command.append(args.baseline.resolve(strict=True).as_posix())
+        for dll in (args.baseline, args.reference):
+            command.append(dll.resolve(strict=True).as_posix() if dll else "")
         report = Path(work) / "compare.json"
         with report.open("wb") as out:
             subprocess.run(command, stdout=out, check=True)

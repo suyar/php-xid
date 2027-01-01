@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.2.1**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
+若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.2.2**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -93,6 +93,8 @@ make install
 
 ## 生成器与唯一性
 
+两种生成方法默认读取系统时钟的 Unix 整秒值。接近秒边界时，PHP 的 `time()` 可能已进入下一秒。若 ID 时间戳必须与应用记录的时间一致，可先读取一次 `$seconds = time()`，再显式传给 `Id::generate($seconds)` 或 `Id::generateString($seconds)`。
+
 - **机器标识**在首次生成时初始化。Linux 依次尝试 `/etc/machine-id`、`/sys/class/dmi/id/product_uuid` 和主机名，保留文件尾部换行。Windows 使用 64 位注册表中的 MachineGuid，macOS 使用小写 IOPlatformUUID，与 Go 一致，取值失败则回退到主机名。扩展取 SHA-256 摘要的前 3 字节，所有来源都不可用时改用随机字节。
 - **有效 PID** 在 Linux 上会参考 `/proc/self/cpuset`。仅当该文件可读且原始长度超过 1 字节时，将其 IEEE CRC32 与 OS PID 异或，再取低 16 位。否则直接取 PID 的低 16 位。
 - **进程状态**在进程内共享。Linux 和 macOS 上每次生成都会检查完整 OS PID，Windows 则在初始化时读取。Linux 使用 `MADV_WIPEONFORK` 在子进程中清零 PID 缓存，缓存不可用时每次调用 `getpid()`。fork 后子进程在首次生成时重建状态。FPM 同一 worker 的请求共享计数，Swoole 同一进程的协程与 ZTS 线程也共享。进程退出后状态丢失。
@@ -127,7 +129,7 @@ make install
 
 ### 性能
 
-[CI 基准](bench/compare/main.php)在同一轮次中对照 **ext-xid 0.2.1**、**ext-xid 0.2.0**（提交 `4419415`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 6 项操作，三种实现在编码与解析时使用相同的输入。
+[CI 基准](bench/compare/main.php)在同一台机器上对照 **ext-xid 0.2.2**、**0.2.1**（`c0adead`）、**0.2.0**（`4419415`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 6 项操作，四种实现在编码与解析时使用相同的输入。
 
 | 操作 | PHP | Go |
 | --- | --- | --- |
@@ -138,26 +140,48 @@ make install
 | `fromStringVaried` | 用 `Id::fromString()` 循环解析预先生成的 256 个不同文本 ID | `xid.FromString()` 按相同顺序解析 |
 | `fromBytes` | 用 `Id::fromBytes()` 解析固定的 12 字节二进制值 | `xid.FromBytes()` 解析相同字节 |
 
-CI 依次启动 5 组独立进程，每组的两个扩展版本与 Go 分别在独立进程中运行。每项操作预热 1 万次后，按全部 6 种执行顺序各测一轮，合计 30 轮，每轮每项操作 20 万次。报告的 ns/op 为各轮单次平均耗时的中位数。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
+CI 依次启动 5 组独立的工作进程。每组新建 4 个进程，分别运行三个扩展版本和 Go。每个进程对每项操作预热 1 万次。测试轮换起始位置，每种顺序正向、反向各执行一次，每组计时 8 轮，**合计 40 轮**，每轮每个进程对每项操作调用 20 万次。
 
-Actions 摘要展示相对 0.2.0 的耗时变化（负值表示更快）和 PHP/Go 耗时比。各任务附件中的 `compare.json` 保留逐轮数据，`cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)。[FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
+报告的 ns/op 为各轮单次平均耗时的中位数。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
 
-### 本地基础检查
+Actions 摘要展示 PHP/Go 耗时比，以及当前版本分别相对 0.2.1 和 0.2.0 的单次耗时变化。负值表示更快。附件中的 `compare.json` 保留逐轮数据，`cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)。[FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
 
-在 Linux 下进入源码根目录，用 Bash、GCC、Python 3、Composer 和 Docker 执行。完整矩阵、压力测试和正式基准由 CI 负责。
+## 本地测试与基准
+
+在源码根目录运行 [`tests/local.sh`](tests/local.sh)，需要 Bash、Go 1.22+ 和 Python 3。所有模式都运行 PHPT、Go 互操作测试与 CLI 基准。省略全部参数时默认测试 Debian 上的 PHP 8.4。
+
+### Linux 或 macOS 本机 PHP
+
+将同一版本的 `php`、`phpize`、`php-config` 放在 `PATH` 最前面，并安装上文列出的构建工具和 PDO SQLite。版本参数用于核对当前工具链。若要测试其他 PHP 版本，先调整 `PATH`。本机模式只测试 CLI，在临时目录中编译并加载扩展，不覆盖系统扩展或修改 PHP 配置。
+
+```bash
+tests/local.sh native 8.4
+```
+
+### Docker 中的 Debian 和 Alpine
+
+在已安装 Docker 的 Linux 主机上，列出一个或多个 PHP 版本即可逐个测试。这两种模式还会运行 FPM FastCGI 检查与基准。
+
+```bash
+tests/local.sh debian 8.2 8.3 8.4 8.5 8.6
+XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
+```
+
+### 报告与对照版本
+
+报告默认保存在 `reports/local/<模式>-<版本>/`。可用 `XID_REPORT_DIR` 更改父目录。例如，上面的 Alpine 命令将 PHP 8.4 对照结果写入 `reports/check/alpine-8.4/compare.json`。
+
+脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.2.1 源码目录，用 `XID_REFERENCE_DIR` 指定 0.2.0 源码目录。
+
+### 覆盖率与静态分析
+
+在已安装 GCC、Docker 和 Composer 的 Linux 环境下，可从源码根目录运行以下附加检查。
 
 ```bash
 tests/native/run.sh reports/core
 tests/coverage/run.sh reports/extension
 composer install
 tests/static/run.sh
-```
-
-若要在 Debian 容器中单独验证一版 PHP 的 Go 互操作和 FPM FastCGI，安装 Go 1.22+ 后执行以下命令。`8.4` 可替换为任一目标次版本。
-
-```bash
-tests/cli/run.sh 8.4
-tests/fpm/run.sh 8.4
 ```
 
 ## 许可

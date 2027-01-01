@@ -89,7 +89,7 @@ for ($i = 0; $i < 256; ++$i) {
     $varied[] = (string)Id::fromBytes(substr(hash('sha256', (string)$i, true), 0, 12));
 }
 
-// Both PHP builds run the same timed function in fresh CLI workers.
+// All PHP builds run the same timed function in fresh CLI workers.
 if ($argv[1] === '--worker') {
     echo phpversion('xid'), PHP_EOL;
     fflush(STDOUT);
@@ -109,22 +109,29 @@ if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1]) {
 }
 $smoke = ($argv[4] ?? '') === '--smoke';
 $extensions = ['php' => $argv[5]];
-if (!empty($argv[6])) {
-    $extensions['baseline'] = $argv[6];
+foreach ([6 => 'baseline', 7 => 'reference'] as $index => $name) {
+    if (!empty($argv[$index])) {
+        $extensions[$name] = $argv[$index];
+    }
 }
 $warmup = $smoke ? 100 : 10000;
 $iterations = $smoke ? 1000 : 200000;
 $groups = $smoke ? 1 : 5;
-$orders = isset($extensions['baseline']) ? [
-    ['php', 'baseline', 'go'], ['go', 'baseline', 'php'],
-    ['baseline', 'go', 'php'], ['php', 'go', 'baseline'],
-    ['go', 'php', 'baseline'], ['baseline', 'php', 'go'],
-] : [['php', 'go'], ['go', 'php']];
-
+// Rotate the starting position and run both directions. Each implementation
+// occupies every position equally often, including when a comparison is omitted.
+$names = [...array_keys($extensions), 'go'];
+$orders = [];
+for ($i = 0; $i < count($names); ++$i) {
+    $orders[] = $names;
+    if (count($names) > 2) {
+        $orders[] = array_reverse($names);
+    }
+    $names[] = array_shift($names);
+}
 $roundsPerGroup = $smoke ? 2 : count($orders);
 $rounds = $groups * $roundsPerGroup;
 
-// Restart all three implementations together. This limits the influence of
+// Restart all implementations together. This limits the influence of
 // any one process's memory layout or startup state on a small timing delta.
 for ($group = 0; $group < $groups; ++$group) {
     $workers = [];
@@ -142,9 +149,7 @@ for ($group = 0; $group < $groups; ++$group) {
             if ($version === '' || ($lang === 'php' && $version !== phpversion('xid'))) {
                 throw new RuntimeException("Unexpected $lang extension version '$version'");
             }
-            if ($lang === 'baseline') {
-                $baselineVersion = $version;
-            }
+            $versions[$lang] = $version;
         }
 
         // Exclude the first pass, then balance every position across the measured rounds.
@@ -185,15 +190,17 @@ for ($group = 0; $group < $groups; ++$group) {
 
 foreach ($samples as $op => $times) {
     $row = array_map('summarize', $times);
-    $row['php_over_go'] = round($row['php']['median_ns'] / $row['go']['median_ns'], 3);
-    if (isset($extensions['baseline'])) {
-        $row['php_over_baseline'] = round($row['php']['median_ns'] / $row['baseline']['median_ns'], 3);
+    foreach ($times as $lang => $_) {
+        if ($lang !== 'php') {
+            $row["php_over_$lang"] = round($row['php']['median_ns'] / $row[$lang]['median_ns'], 5);
+        }
     }
     $results[$op] = $row;
 }
 echo json_encode([
     'php' => PHP_VERSION, 'zts' => (bool)PHP_ZTS, 'xid' => phpversion('xid'),
-    'baseline_xid' => $baselineVersion ?? null, 'go' => $goVersion, 'go_xid' => $goXid,
+    'baseline_xid' => $versions['baseline'] ?? null, 'reference_xid' => $versions['reference'] ?? null,
+    'go' => $goVersion, 'go_xid' => $goXid,
     'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'cpu' => $argv[3] === '-' ? null : (int)$argv[3],
     'smoke' => $smoke, 'groups' => $groups, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
     'operations' => $results,

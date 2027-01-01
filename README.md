@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.2.1**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
+For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.2.2**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -93,6 +93,8 @@ For ID objects, `==` and `<=>` compare values and `===` checks object identity. 
 
 ## Generation and uniqueness
 
+Both generation methods read the system clock in whole Unix seconds by default. Near a second boundary, PHP's `time()` may already report the next second. When the timestamp must match your application, read `$seconds = time()` once and pass it to `Id::generate($seconds)` or `Id::generateString($seconds)`.
+
 - **Machine identifier.** On first use, Linux tries `/etc/machine-id`, then `/sys/class/dmi/id/product_uuid`, then the hostname. It preserves trailing newlines in files. Windows uses MachineGuid from the 64-bit registry view and macOS uses the lowercase IOPlatformUUID, matching Go. Both fall back to the hostname. The extension takes the first three bytes of the SHA-256 digest, or uses random bytes if all sources fail.
 - **Effective PID.** On Linux, if `/proc/self/cpuset` is readable and longer than one byte, the extension XORs its IEEE CRC32 with the OS PID and takes the low 16 bits. Otherwise it uses the low 16 bits of the PID.
 - **Process lifetime.** On Linux and macOS, the generator checks the full OS PID on each call. Windows reads it during initialization. Linux uses `MADV_WIPEONFORK` to clear the cached PID in children and falls back to `getpid()` on each call if the cache is unavailable. Children rebuild state on first use after a fork. Requests on the same FPM worker share one counter, as do Swoole coroutines and ZTS threads in one process. State ends with the process.
@@ -127,7 +129,7 @@ All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php
 
 ### Performance
 
-The [CI benchmark](bench/compare/main.php) runs **ext-xid 0.2.1** alongside **ext-xid 0.2.0** (commit `4419415`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) in each round. The `compare.json` artifact records six operations. All three implementations use the same encoding and parsing inputs.
+The [CI benchmark](bench/compare/main.php) compares **ext-xid 0.2.2**, **0.2.1** (`c0adead`), **0.2.0** (`4419415`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records six operations. All four implementations use the same encoding and parsing inputs.
 
 | Operation | PHP | Go |
 | --- | --- | --- |
@@ -138,26 +140,48 @@ The [CI benchmark](bench/compare/main.php) runs **ext-xid 0.2.1** alongside **ex
 | `fromStringVaried` | `Id::fromString()` cycling through 256 precomputed strings | `xid.FromString()` on the same sequence |
 | `fromBytes` | `Id::fromBytes()` on a fixed 12-byte value | `xid.FromBytes()` on the same bytes |
 
-CI starts five independent groups of workers. Each group runs both PHP builds and Go in separate processes, warms up each operation for 10,000 calls and measures all six execution orders once. This gives 30 rounds of 200,000 calls per operation. The reported ns/op is the median of the round averages. It includes loop and API call costs, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
+CI starts five independent groups of four fresh worker processes, one for each extension build and one for Go. Every worker warms up with 10,000 calls per operation. The benchmark rotates the starting position and runs each order forward and backward. That gives eight measured rounds per group and **40 rounds in total**, with 200,000 calls per worker per operation per round.
 
-The Actions summary shows the time change versus 0.2.0 (negative means faster) and the PHP/Go time ratio. Per-job artifacts include the samples in `compare.json` and a separate [PHP-only CLI benchmark](bench/cli.php) in `cli.json`. The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
+The reported ns/op is the median of the round averages. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
 
-### Local checks
+The Actions summary shows the PHP/Go time ratio and the change in time per operation relative to 0.2.1 and 0.2.0. Negative percentages mean faster operations. Artifacts include the samples in `compare.json` and a separate [PHP-only CLI benchmark](bench/cli.php) in `cli.json`. The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
 
-Run these commands from the repository root on Linux with Bash, GCC, Python 3, Composer and Docker. CI runs the full matrix, stress workloads and benchmarks.
+## Local tests and benchmarks
+
+Run [`tests/local.sh`](tests/local.sh) from the repository root with Bash, Go 1.22+ and Python 3. Each mode runs PHPT, Go interoperability checks and CLI benchmarks. With no arguments it selects Debian and PHP 8.4.
+
+### Native PHP on Linux or macOS
+
+Put matching versions of `php`, `phpize` and `php-config` first on `PATH`. Install the build tools listed above and PDO SQLite. The version argument checks the selected toolchain. To test another PHP version, change `PATH` first. Native mode builds and loads the extension in a temporary directory, leaves system extensions and configuration untouched, and tests CLI only.
+
+```bash
+tests/local.sh native 8.4
+```
+
+### Debian and Alpine in Docker
+
+On a Linux host with Docker, list one or more PHP versions to test in sequence. Both modes also run the FPM FastCGI checks and benchmark.
+
+```bash
+tests/local.sh debian 8.2 8.3 8.4 8.5 8.6
+XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
+```
+
+### Reports and comparison versions
+
+Reports go to `reports/local/<mode>-<version>/` by default. `XID_REPORT_DIR` changes the parent directory. For example, the Alpine command above writes the PHP 8.4 comparison to `reports/check/alpine-8.4/compare.json`.
+
+The script extracts the two earlier versions from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.2.1 and `XID_REFERENCE_DIR` for 0.2.0.
+
+### Coverage and static analysis
+
+On Linux with GCC, Docker and Composer, run these additional checks from the repository root.
 
 ```bash
 tests/native/run.sh reports/core
 tests/coverage/run.sh reports/extension
 composer install
 tests/static/run.sh
-```
-
-For a single-version Debian check with Go interoperability and FastCGI, install Go 1.22+ and run the following. Replace `8.4` with any target minor version.
-
-```bash
-tests/cli/run.sh 8.4
-tests/fpm/run.sh 8.4
 ```
 
 ## License
