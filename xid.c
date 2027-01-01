@@ -212,10 +212,13 @@ static inline xid_object *xid_from_obj(zend_object *obj)
 
 static inline zend_object *xid_create(zend_class_entry *ce)
 {
-    /* Even a final class may need an extra Zend property guard slot. */
-    xid_object *id = zend_object_alloc(sizeof(*id), ce);
+    /* Specialize the common allocation size, including the property guard.
+     * Let Zend determine the exact size even when guards are disabled. */
+    size_t size = sizeof(xid_object) + zend_object_properties_size(ce);
+    xid_object *id = size == sizeof(*id) ? emalloc(sizeof(*id)) : emalloc(size);
     zend_object_std_init(&id->std, ce);
     id->std.handlers = &xid_handlers;
+    memset(id->raw, 0, XID_BYTES);
     return &id->std;
 }
 

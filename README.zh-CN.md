@@ -52,11 +52,14 @@ pie install 'suyar/php-xid:*@dev'
 
 ### 手动构建（Linux、macOS）
 
+在源码根目录执行。运行全部 PHPT 还需安装 PDO SQLite。
+
 ```bash
 phpize
 ./configure --enable-xid
 make -j2
-NO_INTERACTION=1 REPORT_EXIT_STATUS=1 make test TESTS="-q tests/cli"
+TEST_PHP_EXECUTABLE="$(command -v php)" REPORT_EXIT_STATUS=1 \
+    php -n run-tests.php -n -q --offline --show-diff -d extension="$PWD/modules/xid.so" tests/cli
 make install
 ```
 
@@ -91,7 +94,7 @@ make install
 ## 生成器与唯一性
 
 - **机器标识**在首次生成时初始化。Linux 依次尝试 `/etc/machine-id`、`/sys/class/dmi/id/product_uuid` 和主机名，保留文件尾部换行。Windows 使用 64 位注册表中的 MachineGuid，macOS 使用小写 IOPlatformUUID，与 Go 一致，取值失败则回退到主机名。扩展取 SHA-256 摘要的前 3 字节，所有来源都不可用时改用随机字节。
-- **有效 PID** 的计算取决于 `/proc/self/cpuset`。文件可读且原始长度超过 1 字节时，将其 IEEE CRC32 与 OS PID 异或，再取低 16 位。否则直接取 PID 的低 16 位。
+- **有效 PID** 在 Linux 上会参考 `/proc/self/cpuset`。仅当该文件可读且原始长度超过 1 字节时，将其 IEEE CRC32 与 OS PID 异或，再取低 16 位。否则直接取 PID 的低 16 位。
 - **进程状态**在进程内共享。Linux 和 macOS 上每次生成都会检查完整 OS PID，Windows 则在初始化时读取。Linux 使用 `MADV_WIPEONFORK` 在子进程中清零 PID 缓存，缓存不可用时每次调用 `getpid()`。fork 后子进程在首次生成时重建状态。FPM 同一 worker 的请求共享计数，Swoole 同一进程的协程与 ZTS 线程也共享。进程退出后状态丢失。
 - **计数器**随机起步，每次先加一再写入低 24 位，跨秒不清零。相同机器标识、有效 PID 和秒值最多有 **16,777,216** 个不同计数值。时钟回拨、进程重启和不同容器的标识相同都可能导致碰撞。需要强唯一约束的存储应使用唯一索引。ID 按秒大致有序，不保证全局严格递增，也不应用作访问令牌。
 
@@ -101,28 +104,43 @@ make install
 
 | 环境 | PHP | 检查项 |
 | --- | --- | --- |
-| Debian x86-64、ARM64 | 8.2–8.6 | CLI、PHPT、Go 互操作与基准、PHP 内存压力、FPM、PIE |
-| Alpine x86-64 | 8.2–8.6 | CLI、FPM |
-| Ubuntu 24.04 x86-64 | 8.2–8.6 | 原生 CLI、FPM |
+| Debian x86-64、ARM64 | 8.2–8.6 | Docker 中的 CLI 和 FPM、PHPT、Go 互操作与基准、PHP 内存压力、PIE |
+| [Alpine x86-64](tests/platform/alpine.sh) | 8.2–8.6 | 同一 musl 容器中的 CLI 和 FPM、PHPT、Go 互操作与基准、PHP 内存压力 |
+| Ubuntu 24.04 x86-64 | 8.2–8.6 | 原生 [CLI](tests/platform/run.sh) 和 [FPM](tests/fpm/ubuntu.sh)、PHPT、Go 互操作与基准 |
 | macOS ARM64 | 8.2–8.6 | 原生编译、PHPT、Go 互操作与基准 |
 | Windows x64 NTS、TS | 8.2–8.6 | DLL 构建与加载、PHPT、Go 互操作与基准 |
 | [Swoole 6.1.15](https://github.com/swoole/swoole-src/blob/v6.1.15/composer.json#L6-L8) | 8.2–8.4 | HTTP 协程、worker 重载、基准，8.4 增测线程 |
 | [Swoole 6.2.8](https://github.com/swoole/swoole-src/blob/v6.2.8/composer.json#L6-L8) 和 [6.3.3](https://github.com/swoole/swoole-src/blob/v6.3.3/composer.json#L6-L8) | 8.2–8.5 | HTTP 协程、worker 重载、基准，8.5 增测线程 |
 
-[Swoole 矩阵脚本](tests/swoole/matrix.py)读取上游各标签的 `composer.json`，取 `require.php` 与项目目标版本的交集，再为每个系列选择最高兼容版本测试 4 个并发线程。Linux FPM 通过 FastCGI 检查单 worker 跨 1,000 次请求的连续性、双 worker 并发与进程回收。PIE 分别验证源码目录和本地路径仓库安装，并用新 PHP 进程检查自动加载。
+[Swoole 矩阵脚本](tests/swoole/matrix.py)读取上游各标签的 `require.php`，取其与项目目标 PHP 版本的交集，再为每个系列选择最高兼容版本测试 4 个并发线程。
+
+三个 Linux 发行版共用同一套 [FPM FastCGI 测试](tests/fpm/client.php)，检查单 worker 跨 1,000 次请求的计数连续性、双 worker 并发和每处理 8 次请求回收一个 worker。Debian 使用 [PIE 1.6.4](tests/pie/run.sh) 在两个独立容器中分别测试源码目录安装和本地路径仓库按包名安装，每次安装后用新 PHP 进程检查自动加载。
 
 ### 正确性与覆盖率
 
-- PHPT 覆盖不可变对象、异常、比较、JSON、日期边界、PDO SQLite、签名与类型转换。每版对照 4,096 组 Go 样例和 5,120 个逐字节变异，反向将 4,096 个 ID 交给 Go 校验。
-- 原生测试使用 ASan、UBSan、真实 fork 和 8 个线程，检查计数器回绕与初始化竞争。CI 对默认实现和标量实现各运行 100 万轮确定性随机输入与变异测试，另跑 1 亿次生成和编解码，记录峰值 RSS。Debian 上每组 PHP 测试额外生成 2,000 万个 ID，检查计数和存活内存增长。
+- PHPT 覆盖不可变对象、异常、比较、JSON、日期边界、PDO SQLite、签名与类型转换。
+- 各平台的 CLI 构建均运行 [PHP 互操作测试](tests/cli/interop.php)，对照 [Go 参考程序](tests/reference/main.go)生成的 4,096 组二进制与文本样例，并在 20 个文本位置逐一尝试全部 256 种字节值，共 5,120 例。随后 Go 校验 PHP 在固定时间戳下生成的 4,096 个 ID 的原始字节、规范文本和唯一性。
+- 原生测试使用 ASan、UBSan、真实 fork 和 8 个线程，检查计数器回绕与初始化竞争。CI 对默认实现和标量实现各运行 100 万轮确定性随机输入与变异测试，另跑 1 亿次生成和编解码，记录峰值 RSS。
+- Debian 和 Alpine 上每组 PHP 测试在 32 MiB 内存限制下[额外生成 2,000 万个 ID](tests/cli/stress.php)，检查计数和存活内存增长。Alpine 上的所有目标 PHP 版本及 Debian 上的 PHP 8.4 还运行[嵌套 fork 测试](tests/cli/fork.php)。
 - GCC gcov 分开统计原生核心与 PHP 8.4 扩展。核心要求行与分支均为 100%。扩展层包含 Zend 宏，要求行覆盖至少 95%、实际执行过的分支至少 80%、分支触达至少 90%。独立夹具模拟读错误、随机源失败、并发初始化和 PID 缓存不可用。
 - [IDE 声明](stubs/xid.stub.php)仅供索引，应用运行时不要加载。CI 通过反射比对原生签名，并以 PHPStan level 9 检查调用方式。
 
 ### 性能
 
-[CI 基准](bench/compare/main.php)将 **ext-xid 0.2.1** 与 **ext-xid 0.2.0**（提交 `4419415`）和 **Go rs/xid v1.6.0** 两个基线放在同一轮次中对照，测量生成 ID、直接生成文本、编码和解析的耗时。每种实现的每项操作预热 1 万次，随后轮换全部 6 种执行顺序，测量 12 轮，每轮每项操作 20 万次，取中位数。
+[CI 基准](bench/compare/main.php)在同一轮次中对照 **ext-xid 0.2.1**、**ext-xid 0.2.0**（提交 `4419415`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 6 项操作，三种实现在编码与解析时使用相同的输入。
 
-Linux 和 Windows 绑定单核，macOS 使用单线程。通信和校验不计时。汇总、逐轮数据和 FPM / Swoole 往返延迟见 Actions 摘要及各任务的 JSON 附件。共享 runner 的耗时仅用于比较趋势。
+| 操作 | PHP | Go |
+| --- | --- | --- |
+| `generate` | `Id::generate()` | `xid.New()` |
+| `generateString` | `Id::generateString()` | `xid.New().String()` |
+| `encode` | 对已有 ID 执行 `(string) $id` | `id.String()` |
+| `fromString` | 用 `Id::fromString()` 反复解析同一个文本 ID | `xid.FromString()` 解析相同文本 |
+| `fromStringVaried` | 用 `Id::fromString()` 循环解析预先生成的 256 个不同文本 ID | `xid.FromString()` 按相同顺序解析 |
+| `fromBytes` | 用 `Id::fromBytes()` 解析固定的 12 字节二进制值 | `xid.FromBytes()` 解析相同字节 |
+
+每种实现的每项操作预热 1 万次，随后轮换全部 6 种执行顺序，测量 12 轮，每轮每项操作 20 万次。报告的 ns/op 为各轮单次平均耗时的中位数。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
+
+Actions 摘要展示相对 0.2.0 的耗时变化（负值表示更快）和 PHP/Go 耗时比。各任务附件中的 `compare.json` 保留逐轮数据，`cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)。[FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
 
 ### 本地基础检查
 
@@ -133,6 +151,13 @@ tests/native/run.sh reports/core
 tests/coverage/run.sh reports/extension
 composer install
 tests/static/run.sh
+```
+
+若要在 Debian 容器中单独验证一版 PHP 的 Go 互操作和 FPM FastCGI，安装 Go 1.22+ 后执行以下命令。`8.4` 可替换为任一目标次版本。
+
+```bash
+tests/cli/run.sh 8.4
+tests/fpm/run.sh 8.4
 ```
 
 ## 许可

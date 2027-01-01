@@ -28,7 +28,11 @@ build_extension "$root" "$work/current"
 cp -r tests/cli "$work/current/tests"
 (
     cd "$work/current"
-    NO_INTERACTION=1 REPORT_EXIT_STATUS=1 make test TESTS="-q --show-diff tests" | tee "$root/reports/phpt.log"
+    # make test redirects extension_dir to modules/. Ubuntu ships PDO and
+    # pdo_sqlite as shared modules in PHP's own extension directory.
+    export TEST_PHP_EXECUTABLE="$(command -v php)" REPORT_EXIT_STATUS=1
+    php -n run-tests.php -n -q --offline --show-diff -d extension="$PWD/modules/xid.so" tests |
+        tee "$root/reports/phpt.log"
     expected=$(find tests -name '*.phpt' | wc -l | tr -d ' ')
     grep -Eq "^Tests passed +: +$expected " "$root/reports/phpt.log"
 )

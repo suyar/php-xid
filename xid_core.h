@@ -73,22 +73,23 @@ static inline void xid_init_table(uint8_t table[256])
 /* The first 16 digits form four groups of 20 bits. Each byte must belong to
  * one of two disjoint ASCII ranges. The last four bytes stay scalar so no
  * vector load can read past the caller's 20-byte input. */
-static inline uint8_t xid_decode16(uint8_t *dst, const uint8_t *s)
+static inline uint8_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
 {
-    uint32_t words[4];
 #ifdef XID_SSE2
     __m128i bytes = _mm_loadu_si128((const __m128i *)s);
     __m128i digits = _mm_sub_epi8(bytes, _mm_set1_epi8('0'));
     __m128i letters = _mm_sub_epi8(bytes, _mm_set1_epi8('a'));
-    /* Unsigned saturated subtraction gives zero inside a valid range. */
-    __m128i bad = _mm_min_epu8(_mm_subs_epu8(digits, _mm_set1_epi8(9)),
-                               _mm_subs_epu8(letters, _mm_set1_epi8(21)));
+    /* Invalid bytes set the sign bit in both saturated sums. */
+    __m128i bad = _mm_min_epu8(_mm_adds_epu8(digits, _mm_set1_epi8(128 - 10)),
+                               _mm_adds_epu8(letters, _mm_set1_epi8(128 - 22)));
     __m128i values = _mm_min_epu8(digits, _mm_add_epi8(letters, _mm_set1_epi8(10)));
     __m128i pairs = _mm_or_si128(_mm_slli_epi16(_mm_and_si128(values, _mm_set1_epi16(31)), 5),
                                   _mm_srli_epi16(values, 8));
     __m128i quads = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00010400));
-    _mm_storeu_si128((__m128i *)words, quads);
-    int valid = _mm_movemask_epi8(_mm_cmpeq_epi8(bad, _mm_setzero_si128())) == 0xffff;
+    /* Each lane holds B << 32 | A. Place A and B consecutively in bits 51..12. */
+    __m128i packed = _mm_or_si128(_mm_slli_epi64(quads, 32), _mm_srli_epi64(quads, 20));
+    _mm_storeu_si128((__m128i *)blocks, packed);
+    int valid = _mm_movemask_epi8(bad) == 0;
 #else
     uint8x16_t bytes = vld1q_u8(s);
     uint8x16_t digits = vsubq_u8(bytes, vdupq_n_u8('0'));
@@ -100,19 +101,10 @@ static inline uint8_t xid_decode16(uint8_t *dst, const uint8_t *s)
     uint32x4_t wide = vreinterpretq_u32_u16(pairs);
     uint32x4_t quads = vorrq_u32(vshlq_n_u32(vandq_u32(wide, vdupq_n_u32(1023)), 10),
                                  vshrq_n_u32(wide, 16));
-    vst1q_u32(words, quads);
+    uint64x2_t lanes = vreinterpretq_u64_u32(quads);
+    vst1q_u64(blocks, vorrq_u64(vshlq_n_u64(lanes, 32), vshrq_n_u64(lanes, 20)));
     int valid = vminvq_u8(good) == 255;
 #endif
-    for (int i = 0; i < 2; ++i) {
-        uint32_t top = (words[2*i] << 12) | (words[2*i+1] >> 8);
-#ifdef _MSC_VER
-        top = _byteswap_ulong(top);
-#else
-        top = __builtin_bswap32(top);
-#endif
-        memcpy(dst + 5*i, &top, 4);
-        dst[5*i+4] = (uint8_t)words[2*i+1];
-    }
     return (uint8_t)(valid - 1);
 }
 #else
@@ -135,15 +127,28 @@ static inline uint8_t xid_decode_block(uint8_t *dst, const uint8_t *s, const uin
 /* The caller must discard raw when the input is not canonical. */
 static inline bool xid_decode(uint8_t *raw, const uint8_t *s, const uint8_t table[256])
 {
+    uint8_t a = table[s[16]], b = table[s[17]], c = table[s[18]], d = table[s[19]];
 #if defined(XID_SSE2) || defined(XID_NEON)
-    uint8_t invalid = xid_decode16(raw, s);
+    uint64_t blocks[2];
+    uint8_t invalid = xid_decode16(blocks, s);
+    /* Two 40-bit blocks plus the final 16 bits, in network byte order. */
+    uint64_t high = (blocks[0] << 12) | (blocks[1] >> 28);
+    uint32_t low = ((uint32_t)blocks[1] << 4) | (a << 11) | (b << 6) | (c << 1) | (d >> 4);
+# ifdef _MSC_VER
+    high = _byteswap_uint64(high);
+    low = _byteswap_ulong(low);
+# else
+    high = __builtin_bswap64(high);
+    low = __builtin_bswap32(low);
+# endif
+    memcpy(raw, &high, 8);
+    memcpy(raw + 8, &low, 4);
 #else
     uint8_t invalid = xid_decode_block(raw, s, table);
     invalid |= xid_decode_block(raw + 5, s + 8, table);
-#endif
-    uint8_t a = table[s[16]], b = table[s[17]], c = table[s[18]], d = table[s[19]];
     raw[10] = (a << 3) | (b >> 2);
     raw[11] = (b << 6) | (c << 1) | (d >> 4);
+#endif
     invalid |= a | b | c | d;
     return ((invalid & 0x80) | (d & 15)) == 0;
 }
