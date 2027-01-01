@@ -5,28 +5,14 @@ Worker identity, Unix seconds, cross-second and interleaved sequence semantics
 declare(strict_types=1);
 use Xid\Id;
 require __DIR__ . '/assert.inc';
+require __DIR__ . '/identity.inc';
 
 // An empty override must still use the platform machine identifier.
 putenv('XID_MACHINE_ID=');
+putenv('XID_CONTAINER_MODE=0');
 $cpuset = PHP_OS_FAMILY === 'Linux' ? (string) @file_get_contents('/proc/self/cpuset') : '';
 $pid = (getmypid() ^ (strlen($cpuset) > 1 ? crc32($cpuset) : 0)) & 0xffff;
-if (PHP_OS_FAMILY === 'Windows') {
-    $registry = shell_exec('reg.exe query "HKLM\SOFTWARE\Microsoft\Cryptography" /v MachineGuid /reg:64');
-    preg_match('/MachineGuid\s+REG_SZ\s+([a-fA-F0-9-]{36})/', (string) $registry, $matches);
-    $host = $matches[1] ?? false;
-} elseif (PHP_OS_FAMILY === 'Darwin') {
-    $ioreg = shell_exec('/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice');
-    preg_match('/"IOPlatformUUID" = "([^"]+)"/', (string) $ioreg, $matches);
-    $host = isset($matches[1]) ? strtolower($matches[1]) : false;
-} else {
-    $host = @file_get_contents('/etc/machine-id');
-    if ($host === false || $host === '') {
-        $host = @file_get_contents('/sys/class/dmi/id/product_uuid');
-    }
-}
-if ($host === false || $host === '') {
-    $host = gethostname();
-}
+$host = xidMachineSource();
 // PHP can read a finer clock than libc time() or Windows FILETIME.
 // Include a clock tick in the interval without allowing a whole second of skew.
 $start = time();

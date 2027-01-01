@@ -19,7 +19,8 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$report:/report" -w /tmp/xi
     cc -shared --coverage -fPIC $(php-config --includes) xid.o /src/tests/coverage/fixtures.c \
         -Wl,--wrap=fopen,--wrap=getpid,--wrap=gethostname,--wrap=php_random_bytes \
         -Wl,--wrap=mmap,--wrap=madvise -o fixture.so
-    for source in machine uuid hostname random empty-host error long contender; do
+    for source in machine uuid hostname random empty-host error long contender \
+        container-machine container-uuid container-host; do
         php -n -d extension="$PWD/fixture.so" /src/tests/coverage/fixtures.php "$source"
     done
     FIXTURE_FAIL_MMAP=1 php -n -d extension="$PWD/fixture.so" /src/tests/coverage/fixtures.php mmap

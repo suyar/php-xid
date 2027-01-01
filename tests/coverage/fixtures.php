@@ -11,8 +11,9 @@ $host = 'worker.example';
 $case = $argv[1];
 [$first, $second, $hostname, $cpuset, $expected] = match ($case) {
     'machine', 'mmap', 'madvise' => [$machine, $uuid, $host, "/\n", $machine],
-    'uuid' => ['', $uuid, $host, '/', $uuid],
-    'hostname' => [null, '', $host, null, $host],
+    'uuid', 'container-uuid' => ['', $uuid, $host, '/', $uuid],
+    'hostname', 'container-host' => [null, '', $host, null, $host],
+    'container-machine' => [$machine, $uuid, $host, '/', $machine],
     'random' => [null, null, null, "/docker/test\n", null],
     'empty-host' => [null, null, '', '', null],
     'error' => [':EIO:', $uuid, $host, ':EIO:', $uuid],
@@ -23,6 +24,15 @@ foreach (['MACHINE' => $first, 'UUID' => $second, 'HOST' => $hostname, 'CPUSET' 
     putenv("FIXTURE_$key" . ($value === null ? '' : "=$value"));
 }
 
+if (str_starts_with($case, 'container-')) {
+    putenv('XID_CONTAINER_MODE=1');
+    foreach (['FIXTURE_HOST', 'FIXTURE_HOST='] as $missing) {
+        putenv($missing);
+        rejects(Error::class, fn () => Id::generate());
+    }
+    putenv("FIXTURE_HOST=$host");
+    $expected = "xid:container:v1\0" . hash('sha256', $expected, true) . $host;
+}
 // Failure during machine fallback or counter seeding must allow a clean retry.
 putenv('FIXTURE_FAIL_RANDOM=1');
 rejects(Error::class, fn () => Id::generate());

@@ -54,6 +54,26 @@ def render(report):
         print("Batch results include scalar loops for " + " and ".join(scalar) + ".")
         if "unsupported" in modes.values():
             print("A dash means the extension lacks the conversion API.")
+    if "container_xid" in report:
+        if report["container_xid"] != report["xid"]:
+            raise ValueError("Container mode must use the same extension as the default worker")
+        print("\n**Generation with XID_CONTAINER_MODE=1**\n")
+        print("| Operation | Default ns/ID | Container ns/ID | vs default | Go ns/ID | Container/Go time | Container IDs/s |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+        for op in ("generate", "generateString"):
+            result = report["operations"][op]
+            default = result["php"]["median_ns"]
+            go = result["go"]["median_ns"]
+            container = result["container"]
+            ns = container["median_ns"]
+            if (len(container["samples_ns"]) != report["rounds"] or
+                    abs(ns / default - result["container_over_php"]) > 0.00000501 or
+                    abs(ns / go - result["container_over_go"]) > 0.00000501):
+                raise ValueError(f"Invalid container comparison for {op}")
+            print(f'| {op} | {default:.2f} | {ns:.2f} | {result["container_over_php"] - 1:+.2%} | '
+                  f'{go:.2f} | {result["container_over_go"]:.2f}× | {container["ops_per_second"]:,} |')
+        print("\nBoth PHP modes use separate workers with XID_MACHINE_ID unset. "
+              "Machine ID initialization completes before timing begins.")
     if "memory" in report:
         memory = report["memory"]
         print(f'\n**Retained heap per item** for {memory["count"]:,} items including the container.\n')

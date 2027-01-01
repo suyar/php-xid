@@ -67,6 +67,9 @@ if (!PHP_ZTS || !str_starts_with(PHP_VERSION, $argv[1] . '.') || swoole_version(
     throw new RuntimeException('Wrong ZTS runtime');
 }
 
+require __DIR__ . '/../cli/identity.inc';
+$container = getenv('XID_CONTAINER_MODE', true) === '1';
+$machine = xidExpectedMachine($container);
 $counters = [];
 foreach (runThreads() as $result) {
     if (!is_string($result) || strlen($result) !== COUNT_PER_THREAD * 20) {
@@ -75,7 +78,7 @@ foreach (runThreads() as $result) {
     foreach (str_split($result, 20) as $text) {
         $id = Id::fromString($text);
         $prefix ??= substr($id->bytes(), 4, 5);
-        if ($id->timestamp() !== FIXED_TIME || substr($id->bytes(), 4, 5) !== $prefix) {
+        if ($id->timestamp() !== FIXED_TIME || $id->machine() !== $machine || substr($id->bytes(), 4, 5) !== $prefix) {
             throw new RuntimeException('Worker threads must share one machine and PID');
         }
         $counters[$id->counter()] = true;
@@ -93,6 +96,7 @@ $parallel = compareParallel($argv[3], BENCH_IDS_PER_THREAD);
 $bench = $parallel['operations']['generateString'][THREADS]['php'];
 echo json_encode([
     'sapi' => 'swoole-thread', 'php' => PHP_VERSION, 'swoole' => swoole_version(),
+    'container_mode' => $container,
     'xid' => phpversion('xid'), 'threads' => THREADS, 'checked_ids' => count($counters),
     'bench' => [
         'rounds' => $parallel['rounds'], 'ids_per_thread' => BENCH_IDS_PER_THREAD,

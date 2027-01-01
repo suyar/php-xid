@@ -20,8 +20,9 @@ function request(string $pool, string $query)
         'SERVER_PROTOCOL' => 'HTTP/1.1',
     ];
     if ($query === 'identity' || $query === $pool) {
-        // A FastCGI parameter must never become a worker's machine ID.
+        // Spoof both settings, including on the first request to each worker.
         $variables['XID_MACHINE_ID'] = 'not-a-number';
+        $variables['XID_CONTAINER_MODE'] = $pool === 'container' || $pool === 'multi' ? '0' : '1';
     }
     foreach ($variables as $name => $value) {
         $params .= pack('CC', strlen($name), strlen($value)) . $name . $value;
@@ -119,9 +120,11 @@ $info = verify('single', 1000, 1);
 if (!str_starts_with($info['php'], $argv[1] . '.')) {
     throw new RuntimeException('Unexpected PHP version');
 }
+verify('container', 32, 1);
 verify('multi', 32, 2);
 verify('recycle', 24, 3);
 echo json_encode([
     'sapi' => 'fpm-fcgi', 'php' => $info['php'], 'zts' => $info['zts'], 'xid' => $info['xid'],
     'bench' => benchmarkXidRequests(fn (string $mode) => response(request('single', $mode))),
+    'container_bench' => benchmarkXidRequests(fn (string $mode) => response(request('container', $mode))),
 ], JSON_THROW_ON_ERROR), PHP_EOL;

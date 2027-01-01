@@ -25,7 +25,8 @@ if [[ "$mode" == zts ]]; then
 fi
 
 # The official Swoole image includes the matching PHP headers and phpize.
-docker run --rm --network none --entrypoint sh -v "$PWD:/src:ro" "${mounts[@]}" -w /tmp/xid \
+docker run --rm --network none --entrypoint sh -e XID_CONTAINER_MODE="${XID_CONTAINER_MODE:-0}" \
+    -v "$PWD:/src:ro" "${mounts[@]}" -w /tmp/xid \
     "phpswoole/swoole:$swoole-php$php${mode:+-zts}" -ec '
     cp /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h /src/xid_machine.h .
     (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {

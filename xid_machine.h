@@ -51,4 +51,22 @@ static bool xid_machine_override(uint8_t machine[3], bool *overridden)
     return ok;
 }
 
+/* Only consulted when there is no explicit machine ID. Reject typos instead
+ * of silently sharing the default identity between replicas. */
+static bool xid_container_mode(bool *enabled)
+{
+    zend_string *env = php_getenv(ZEND_STRL("XID_CONTAINER_MODE"));
+    *enabled = false;
+    if (!env) {
+        return true;
+    }
+    *enabled = zend_string_equals_literal(env, "1");
+    bool ok = *enabled || !ZSTR_LEN(env) || zend_string_equals_literal(env, "0");
+    zend_string_release(env);
+    if (!ok) {
+        zend_value_error("XID_CONTAINER_MODE must be 0 or 1");
+    }
+    return ok;
+}
+
 #endif

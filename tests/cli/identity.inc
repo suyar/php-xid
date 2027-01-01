@@ -19,3 +19,43 @@ function verifyGoIdentity(Id $id, string $oracle): void
         throw new RuntimeException('Machine ID or effective PID mask differs from rs/xid');
     }
 }
+
+// Preserve exact source bytes including newlines, as in rs/xid.
+function xidMachineSource(): string|false
+{
+    if (PHP_OS_FAMILY === 'Windows') {
+        $registry = shell_exec('reg.exe query "HKLM\SOFTWARE\Microsoft\Cryptography" /v MachineGuid /reg:64');
+        preg_match('/MachineGuid\s+REG_SZ\s+([a-fA-F0-9-]{36})/', (string) $registry, $matches);
+        $host = $matches[1] ?? false;
+    } elseif (PHP_OS_FAMILY === 'Darwin') {
+        $ioreg = shell_exec('/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice');
+        preg_match('/"IOPlatformUUID" = "([^"]+)"/', (string) $ioreg, $matches);
+        $host = isset($matches[1]) ? strtolower($matches[1]) : false;
+    } else {
+        $host = @file_get_contents('/etc/machine-id');
+        if ($host === false || $host === '') {
+            $host = @file_get_contents('/sys/class/dmi/id/product_uuid');
+        }
+    }
+    if ($host === false || $host === '') {
+        $host = gethostname();
+    }
+    return $host;
+}
+
+function xidExpectedMachine(bool $container): string
+{
+    $source = xidMachineSource();
+    if ($source === false || $source === '') {
+        throw new RuntimeException('Missing automatic machine source');
+    }
+    $digest = hash('sha256', $source, true);
+    if ($container) {
+        $hostname = gethostname();
+        if ($hostname === false || $hostname === '') {
+            throw new RuntimeException('Missing container hostname');
+        }
+        $digest = hash('sha256', "xid:container:v1\0" . $digest . $hostname, true);
+    }
+    return substr($digest, 0, 3);
+}

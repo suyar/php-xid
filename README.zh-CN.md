@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.3.0**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
+若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.4.0**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -63,7 +63,7 @@ TEST_PHP_EXECUTABLE="$(command -v php)" REPORT_EXIT_STATUS=1 \
 make install
 ```
 
-手动安装后在对应 PHP 配置中添加一次 `extension=xid.so`。若使用 PIE，先用 `php --ri xid` 检查自动启用结果。CLI、FPM 与 Swoole 可能使用不同的 PHP 配置，确认服务进程也能加载扩展，再重启 FPM 或 Swoole 主进程。应用可在 Composer 依赖中声明 `"ext-xid": "^0.3"`。
+手动安装后在对应 PHP 配置中添加一次 `extension=xid.so`。若使用 PIE，先用 `php --ri xid` 检查自动启用结果。CLI、FPM 与 Swoole 可能使用不同的 PHP 配置，确认服务进程也能加载扩展，再重启 FPM 或 Swoole 主进程。应用可在 Composer 依赖中声明 `"ext-xid": "^0.4"`。
 
 ## API
 
@@ -136,13 +136,53 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 - 首次生成时读取配置。非法值会触发 `ValueError`，修正后可以重试。解析已有 ID 不受影响。初始化成功后配置在进程内固定，重启进程或 fork 出的子进程会重新读取。
 - PHP-FPM 可在进程池配置中设置 `env[XID_MACHINE_ID] = 66051` 并重启 worker。FastCGI 参数和 HTTP 请求头无法覆盖该值。建议在处理请求前完成配置，避免首个生成 ID 的请求通过 `putenv()` 影响整个 worker。
 
+### Docker 部署与碰撞风险
+
+**两个环境变量都不设置时，机器标识的获取方式与 Go rs/xid v1.6.0 一致。** 多个副本共享机器标识文件或宿主机 UUID 时，建议设置 `XID_CONTAINER_MODE=1` 并确保各副本的系统主机名不同。如果可以统一分配编号，优先给写入同一数据集的所有副本分配不同的 `XID_MACHINE_ID`，跨宿主机也要统一分配。不同的显式编号可以确定地隔离这些副本。
+
+| 进程环境 | 机器标识 |
+| --- | --- |
+| `XID_MACHINE_ID` 非空 | 优先使用指定的 24 位编号，忽略容器开关 |
+| 两项均未设置，或 `XID_CONTAINER_MODE` 为空或 `0` | 使用默认自动检测 |
+| 未指定编号且设置 `XID_CONTAINER_MODE=1` | 按顺序拼接 `"xid:container:v1\0"`、自动检测来源的 32 字节原始 SHA-256 摘要和系统主机名，再取 SHA-256 的前 3 字节 |
+
+容器模式在进程初始化时调用一次 `gethostname()`，不读取 `HOSTNAME` 环境变量或 HTTP 请求头。如果自动检测也回退到主机名，计算中的两处都使用该主机名。主机名为空或无法读取时，生成方法抛出 `Error`。开关只接受空字符串、`0` 或 `1`，其他值抛出 `ValueError`，修正后可重试。PID、计数器、二进制和文本格式、解析规则保持不变。Go 可以读取这些 ID，其默认生成器不做这一步主机名混合。
+
+使用已安装扩展的镜像时，可在 Docker Compose 中为服务启用容器模式。每个副本应有不同的系统主机名，避免给整个服务配置同一个固定的 `hostname`。
+
+```yaml
+services:
+  php:
+    image: my-php-with-xid
+    environment:
+      XID_CONTAINER_MODE: "1"
+```
+
+如果 FPM 清理了进程环境，可在进程池中设置 `env[XID_CONTAINER_MODE] = 1`，或用 `env[XID_MACHINE_ID] = $XID_MACHINE_ID` 传入每个副本独立的编号。修改后重启 FPM 或 Swoole 主进程。建议在每个副本的实际 worker 中检查以下字段，滚动部署时也要检查新旧副本。独立 CLI 进程的环境和文件读取权限可能不同。
+
+```php
+$id = Xid\Id::generate();
+printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
+```
+
+只有 **Unix 秒、3 字节机器标识、有效 PID、计数值** 四项全部相同，两个 ID 才会重复。机器标识与有效 PID 都相同的进程使用同一个计数范围，各进程的随机起点可能接近，因此低流量也可能发生碰撞。
+
+| 风险场景 | 解决办法 |
+| --- | --- |
+| 共享或复制了 `/etc/machine-id`、读取到同一宿主机 UUID，或回退到相同的主机名。多个容器的 PID 可能都是 1，cpuset 也可能相同 | 使用不同的主机名并开启容器模式，或显式分配不同编号。检查上述实际字段 |
+| 自动来源与主机名都相同、多个副本复用同一显式编号，或不同输入产生相同的 24 位哈希结果 | 统一分配独立的显式编号，覆盖滚动发布期间同时存活的新旧副本。不要在公共镜像中写死同一编号 |
+| 重启后很快复用 PID，或不同 PID 的低 16 位与掩码都相同 | 避免在同一秒内复用相同的机器标识和有效 PID 组合。给重叠运行的进程分配独立标识 |
+| 计数器回绕、时钟回拨，或反复传入过去的时间戳 | 保持时钟同步，避免重复使用固定秒值。在耗尽 24 位计数空间前，将流量分散到不同标识的实例 |
+
+如果业务要求严格唯一，请在写入端设置唯一约束。遇到 ID 重复时，重新生成 ID 并有限次重试写入。连续冲突时应排查配置。容器模式能降低风险，无法保证任意主机名都映射到不同的 24 位值。
+
 ## GitHub Actions
 
 [工作流](.github/workflows/ci.yml)在 push、pull request 和手动触发时执行。以下为配置范围，每次提交的实际结果及下载附件见 [Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml)。精确 PHP 补丁版本和构建类型随报告记录。
 
 | 环境 | PHP | 检查项 |
 | --- | --- | --- |
-| Debian x86-64、ARM64 | 8.2–8.6 | Docker 中的 CLI 和 FPM、PHPT、Go 互操作与基准、PHP 内存压力、PIE |
+| Debian x86-64、ARM64 | 8.2–8.6 | Docker 中的 CLI 和 FPM、PHPT、Go 互操作与基准、PHP 内存压力、PIE、[多容器唯一性](tests/containers/run.sh) |
 | [Alpine x86-64](tests/platform/alpine.sh) | 8.2–8.6 | 同一 musl 容器中的 CLI 和 FPM、PHPT、Go 互操作与基准、PHP 内存压力 |
 | Ubuntu 24.04 x86-64 | 8.2–8.6 | 原生 [CLI](tests/platform/run.sh) 和 [FPM](tests/fpm/ubuntu.sh)、PHPT、Go 互操作与基准 |
 | macOS ARM64 | 8.2–8.6 | 原生编译、PHPT、Go 互操作与基准 |
@@ -150,12 +190,13 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 | [Swoole 6.1.15](https://github.com/swoole/swoole-src/blob/v6.1.15/composer.json#L6-L8) | 8.2–8.4 | HTTP 协程、worker 重载、基准，8.4 增测线程 |
 | [Swoole 6.2.8](https://github.com/swoole/swoole-src/blob/v6.2.8/composer.json#L6-L8) 和 [6.3.3](https://github.com/swoole/swoole-src/blob/v6.3.3/composer.json#L6-L8) | 8.2–8.5 | HTTP 协程、worker 重载、基准，8.5 增测线程 |
 
-[Swoole 矩阵脚本](tests/swoole/matrix.py)读取上游各标签的 `require.php`，取其与项目目标 PHP 版本的交集，再为每个系列选择最高兼容版本测试 4 个并发线程。
+[Swoole 矩阵脚本](tests/swoole/matrix.py)读取上游各标签的 `require.php`，取其与项目目标 PHP 版本的交集，再为每个系列选择最高兼容版本测试 4 个并发线程。 每个组合分别在关闭和开启容器模式时运行，结果见 `swoole.json` 和 `swoole-container.json`。
 
-三个 Linux 发行版共用同一套 [FPM FastCGI 测试](tests/fpm/client.php)，检查单 worker 跨 1,000 次请求的计数连续性、双 worker 并发和每处理 8 次请求回收一个 worker。测试还会为进程池指定机器标识，发送同名的 FastCGI 参数，确认请求无法覆盖进程配置。Debian 使用 [PIE 1.6.4](tests/pie/run.sh) 在两个独立容器中分别测试源码目录安装和本地路径仓库按包名安装，每次安装后用新 PHP 进程检查自动加载。
+三个 Linux 发行版共用同一套 [FPM FastCGI 测试](tests/fpm/client.php)，检查单 worker 跨 1,000 次请求的计数连续性、双 worker 并发和每处理 8 次请求回收一个 worker。测试还会为进程池指定机器标识，发送同名的 FastCGI 参数，确认请求无法覆盖进程配置。Debian 使用 [PIE 1.6.4](tests/pie/run.sh) 在两个独立容器中分别测试源码目录安装和本地路径仓库按包名安装，每次安装后用新 PHP 进程检查自动加载。 `fpm.json` 中的 `bench` 和 `container_bench` 分别记录关闭和开启容器模式的两个单 worker 进程池的基准。
 
 ### 正确性与覆盖率
 
+- Debian 的每组任务启动 3 个真实容器，共享测试用的 `/etc/machine-id`，主机名各不相同，PHP 进程的 PID 均为 1。每个容器在每种模式下使用同一个固定秒值生成 600 万个 ID。测试逐条检查 ID，再按机器标识与有效 PID 计算计数区间并集，要求容器模式零重复。有效 PID 相同时，默认模式的对照组故意超过 2²⁴ 的上限，必须复现碰撞。这是压力场景，不能用来估算生产环境的碰撞率。两种模式的统计、同名主机及显式编号的验证见 `containers.json`。
 - PHPT 覆盖不可变对象、异常、比较、JSON、日期边界、PDO SQLite、签名与类型转换。
 - 各平台的 CLI 构建均运行 [PHP 互操作测试](tests/cli/interop.php)，用 [Go 参考程序](tests/reference/main.go)生成的 4,096 组样例验证单条和批量的双向编解码，并在 20 个文本位置逐一尝试全部 256 种字节值，共 5,120 例。随后 Go 校验 PHP 在固定时间戳下生成的 4,096 个 ID 的原始字节、规范文本和唯一性。
 - CLI 与 FPM 使用相同用户在 PHP 所在环境中[启动 Go 参考程序](tests/cli/identity.inc)。启用自动检测时，两端对比机器标识的原始字节，并分别将有效 PID 与自身 OS PID 低 16 位异或，比较所得的掩码。
@@ -166,7 +207,7 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 
 ### 性能
 
-[CLI 对照基准](bench/compare/main.php)在同一台机器上运行 **ext-xid 0.3.0**、**0.2.3**（`c27b8e4`）、**0.2.2**（`fe6ce79`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 11 项操作。轮换输入的解析测试与四项格式转换测试共用 256 个预先生成的 ID。
+[CLI 对照基准](bench/compare/main.php)在同一台机器上运行 **ext-xid 0.4.0**、**0.3.0**（`9565528`）、**0.2.3**（`c27b8e4`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 11 项操作。轮换输入的解析测试与四项格式转换测试共用 256 个预先生成的 ID。
 
 | 操作 | PHP | Go |
 | --- | --- | --- |
@@ -184,11 +225,11 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 
 解析基准包含返回 ID 的成本。Go 返回 `[12]byte` 数组值，编译器可以直接复制。PHP 每次调用都会创建一个独立的 `Xid\Id` 对象，由 Zend 管理引用计数。循环覆盖上一次结果时还会释放旧对象。PHP/Go 耗时比包含这部分生命周期差异。
 
-批量对照中，0.2.3 在 PHP 循环中调用单条转换方法，计时包含拆分输入或拼接输出。Go 循环调用对应的 rs/xid 方法。0.2.2 缺少四项转换接口，对应结果显示为横线。
+PHP 0.4.0 和 0.3.0 调用原生批量方法。0.2.3 在 PHP 循环中调用单条转换方法，计时包含拆分输入或拼接输出。Go 循环调用对应的 rs/xid 方法。
 
-CI 启动 5 组独立的工作进程，每组新建 4 个进程。测试轮换起始位置，每种顺序正向、反向各执行一次，每组计时 8 轮，**合计 40 轮**。各项单条操作每组预热 1 万次，每轮测量 20 万次。批量操作每组预热 40 批，每轮测量 782 批，每批 256 个 ID，每轮共 200,192 个 ID。
+CI 启动 5 组工作进程，每组新建 5 个进程。0.4.0 分别在默认模式和 `XID_CONTAINER_MODE=1` 的独立进程中测量两项生成操作，其他操作只测默认模式。正反轮换顺序，每组计时 10 轮，**合计 50 轮**。首次初始化与读取主机名在计时前完成。各项单条操作每组预热 1 万次，每轮测量 20 万次。批量操作每组预热 40 批，每轮测量 782 批，每批 256 个 ID，每轮共 200,192 个 ID。
 
-Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每秒处理的 ID 数量、PHP/Go 耗时比及当前版本相对 0.2.3 和 0.2.2 的耗时变化。负值表示每个 ID 耗时减少。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
+Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每秒处理的 ID 数量、PHP/Go 耗时比及当前版本相对 0.3.0 和 0.2.3 的耗时变化。负值表示每个 ID 耗时减少。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。 两项生成操作还会在 `compare.json` 中记录容器模式相对默认模式和 Go 的耗时比 `container_over_php`、`container_over_go`。
 
 `cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)，使用同一个固定 ID 对照直接转换和经由对象转换的耗时。
 
@@ -219,7 +260,7 @@ tests/local.sh native 8.4
 
 ### Docker 中的 Debian 和 Alpine
 
-在已安装 Docker 的 Linux 主机上，列出一个或多个 PHP 版本即可逐个测试。这两种模式还会运行 FPM FastCGI 检查与基准。
+在已安装 Docker 的 Linux 主机上，列出一个或多个 PHP 版本即可逐个测试。这两种模式还会运行 FPM FastCGI 检查与基准。 Debian 还会逐个版本执行[多容器检查](tests/containers/run.sh)。可直接运行 `tests/containers/run.sh 8.4` 单独验证。
 
 ```bash
 tests/local.sh debian 8.2 8.3 8.4 8.5 8.6
@@ -230,7 +271,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 报告默认保存在 `reports/local/<模式>-<版本>/`。可用 `XID_REPORT_DIR` 更改父目录。例如，上面的 Alpine 命令将 PHP 8.4 对照结果写入 `reports/check/alpine-8.4/compare.json`。
 
-脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.2.3 源码目录，用 `XID_REFERENCE_DIR` 指定 0.2.2 源码目录。
+脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.3.0 源码目录，用 `XID_REFERENCE_DIR` 指定 0.2.3 源码目录。
 
 第一条命令在 Docker 中快速验证 CLI 对照流程，测量两轮，内存测试每个进程保留 4,096 项数据。第二条命令单独运行完整的并行对照测试。
 

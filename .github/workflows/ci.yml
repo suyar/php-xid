@@ -50,7 +50,7 @@ jobs:
           if-no-files-found: error
 
   php:
-    name: Debian / PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, FPM and PIE
+    name: Debian / PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, containers, FPM and PIE
     env:
       XID_BASELINE_DIR: ${{ github.workspace }}/baseline
       XID_REFERENCE_DIR: ${{ github.workspace }}/reference
@@ -66,17 +66,17 @@ jobs:
         with:
           persist-credentials: false
       - &baseline
+        name: Check out ext-xid 0.3.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 95655289c7b3845ab0f28f71e1dc4dd0e519819f
+          path: baseline
+          persist-credentials: false
+      - &reference
         name: Check out ext-xid 0.2.3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: c27b8e4420524aeed4811d3e01bcf598d923937a
-          path: baseline
-          persist-credentials: false
-      - &reference
-        name: Check out ext-xid 0.2.2
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: fe6ce79a4ae69bd13541eb5a813ec39494746987
           path: reference
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -88,6 +88,18 @@ jobs:
           mkdir -p reports
           XID_PHP_STRESS_IDS=20000000 tests/cli/run.sh "${{ matrix.php }}" 2>&1 | tee reports/cli.log
           grep '^{' reports/cli.log > reports/cli.json
+      - name: Check IDs across three replicas with one shared machine ID
+        run: |
+          tests/containers/run.sh "${{ matrix.php }}" > reports/containers.json
+          {
+            echo '### Three containers with a shared machine ID and distinct hostnames'
+            echo 'Each worker generates 6,000,000 IDs at one fixed Unix second.'
+            echo
+            echo '| Mode | Checked | Unique | Duplicates |'
+            echo '| --- | ---: | ---: | ---: |'
+            jq -r '["default","container"][] as $mode | .[$mode] |
+              "| \($mode) | \(.checked_ids) | \(.unique_ids) | \(.duplicates) |"' reports/containers.json
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Same-CPU comparison with Go rs/xid
         run: |
           bench/compare/run.sh "${{ matrix.php }}" > reports/compare.json
@@ -229,11 +241,20 @@ jobs:
       - name: Worker, coroutine or thread validation and benchmark
         run: |
           mkdir -p reports
-          tests/swoole/run.sh "${{ matrix.php }}" "${{ matrix.swoole }}" "${{ matrix.mode }}" 2>&1 | tee reports/swoole.log
-          grep '^{' reports/swoole.log > reports/swoole.json
+          for mode in 0 1; do
+            name=swoole
+            if [[ $mode == 1 ]]; then name=swoole-container; fi
+            XID_CONTAINER_MODE="$mode" tests/swoole/run.sh "${{ matrix.php }}" "${{ matrix.swoole }}" "${{ matrix.mode }}" 2>&1 | tee "reports/$name.log"
+            grep '^{' "reports/$name.log" > "reports/$name.json"
+            jq -e ".container_mode == ($mode == 1)" "reports/$name.json"
+          done
       - name: Check parallel samples and summarize throughput
         if: matrix.mode == 'zts'
-        run: python3 bench/resources/summary.py reports/swoole.json >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          for name in swoole swoole-container; do
+            echo "## $name" >> "$GITHUB_STEP_SUMMARY"
+            python3 bench/resources/summary.py "reports/$name.json" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

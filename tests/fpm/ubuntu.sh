@@ -47,7 +47,7 @@ fi
 master=$!
 for _ in {1..200}; do
     kill -0 "$master" 2>/dev/null || break
-    if [[ -S $work/single.sock && -S $work/multi.sock && -S $work/recycle.sock ]]; then
+    if [[ -S $work/single.sock && -S $work/container.sock && -S $work/multi.sock && -S $work/recycle.sock ]]; then
         php -n "$work/xid/client.php" "$version"
         exit 0
     fi

@@ -17,6 +17,7 @@ if ($mode === 'multi') {
     usleep(10000);
 }
 
+require __DIR__ . '/identity.inc';
 $pid = getmypid();
 $cpuset = (string) @file_get_contents('/proc/self/cpuset');
 $expected = ($pid ^ (strlen($cpuset) > 1 ? crc32($cpuset) : 0)) & 0xffff;
@@ -24,11 +25,18 @@ $time = 1700000000;
 $id = Id::generate($time);
 $next = Id::fromString(Id::generateString($time));
 if ($mode === 'identity') {
-    require __DIR__ . '/identity.inc';
     verifyGoIdentity($id, __DIR__ . '/oracle');
+} elseif ($mode === 'container') {
+    // Read as the worker user, whose access to product_uuid can differ from the master's.
+    if ($id->machine() !== xidExpectedMachine(true)) {
+        throw new RuntimeException('Unexpected container machine ID');
+    }
 }
+$container = $mode === 'container' || $mode === 'multi';
 if (PHP_SAPI !== 'fpm-fcgi' || !extension_loaded('xid') ||
     ($_SERVER['XID_MACHINE_ID'] ?? '') !== 'not-a-number' ||
+    ($_SERVER['XID_CONTAINER_MODE'] ?? '') !== ($container ? '0' : '1') ||
+    ($container && getenv('XID_CONTAINER_MODE', true) !== '1') ||
     ($mode === 'multi' && $id->machine() !== "\x01\x02\x03") ||
     ($mode === 'recycle' && $id->machine() !== "\0\0\0") ||
     $id->pid() !== $expected || $next->pid() !== $expected ||

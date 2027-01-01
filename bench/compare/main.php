@@ -8,10 +8,11 @@ require_once __DIR__ . '/../resources/memory.php';
 
 const SAMPLE = '9m4e2mr0ui3e8a215n4g';
 const BATCH_SIZE = 256;
+const GENERATION = ['generate', 'generateString'];
 const BATCH_CONVERSIONS = ['bytesToStrings', 'stringsToBytes'];
 const CONVERSIONS = ['bytesToString', 'stringToBytes', ...BATCH_CONVERSIONS];
 const OPERATIONS = [
-    'generate', 'generateString', 'encode', 'fromString', 'fromStringVaried', 'fromBytes', 'fromBytesVaried',
+    ...GENERATION, 'encode', 'fromString', 'fromStringVaried', 'fromBytes', 'fromBytesVaried',
     ...CONVERSIONS,
 ];
 
@@ -164,11 +165,30 @@ function summarize(array $times): array
     ];
 }
 
+function workerOrders(array $names): array
+{
+    $orders = [];
+    for ($i = 0; $i < count($names); ++$i) {
+        $orders[] = $names;
+        if (count($names) > 2) {
+            $orders[] = array_reverse($names);
+        }
+        $names[] = array_shift($names);
+    }
+    return $orders;
+}
+
 if (!extension_loaded('xid')) {
     throw new RuntimeException('Missing xid extension');
 }
 if (!isset($argv[1])) {
     throw new InvalidArgumentException('Use bench/compare/run.py or bench/compare/run.sh');
+}
+// The host configuration must not override either worker or the memory test.
+foreach (['XID_MACHINE_ID', 'XID_CONTAINER_MODE'] as $key) {
+    if (getenv($key, true) !== false && !putenv($key)) {
+        throw new RuntimeException("Could not clear $key");
+    }
 }
 for ($i = 0; $i < BATCH_SIZE; ++$i) {
     $variedBytes[$i] = substr(hash('sha256', (string)$i, true), 0, 12);
@@ -178,8 +198,12 @@ $packed = implode('', $variedBytes);
 
 // All PHP builds run the same timed function in fresh CLI workers.
 if ($argv[1] === '--worker') {
+    if ($argv[2] === 'container' && !putenv('XID_CONTAINER_MODE=1')) {
+        throw new RuntimeException('Could not enable container mode');
+    }
     $mode = conversionMode();
-    echo phpversion('xid'), ' ', $mode, PHP_EOL;
+    $container = getenv('XID_CONTAINER_MODE', true) === '1';
+    echo phpversion('xid'), ' ', $mode, ' ', ($container ? 'container' : 'default'), PHP_EOL;
     fflush(STDOUT);
     while (($line = fgets(STDIN)) !== false) {
         [$op, $n] = sscanf($line, '%s %d');
@@ -201,11 +225,11 @@ if ($argc < 6 || $argc > 8 || !in_array($argv[4], ['', '--smoke', '--full'], tru
 if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1]) {
     throw new RuntimeException('Unexpected PHP version');
 }
-if (conversionMode() !== 'batch') {
-    throw new RuntimeException('The current xid build must support scalar and batch conversions');
+if (version_compare(phpversion('xid'), '0.4.0', '<') || conversionMode() !== 'batch') {
+    throw new RuntimeException('The current xid build must support container mode and batch conversions');
 }
 $smoke = $argv[4] === '--smoke';
-$extensions = ['php' => $argv[5]];
+$extensions = ['php' => $argv[5], 'container' => $argv[5]];
 foreach ([6 => 'baseline', 7 => 'reference'] as $index => $name) {
     if (!empty($argv[$index])) {
         $extensions[$name] = $argv[$index];
@@ -217,18 +241,12 @@ $batchWarmup = (int)ceil($warmup / BATCH_SIZE);
 $batchIterations = (int)ceil($iterations / BATCH_SIZE);
 $modes = ['go' => 'scalar'];
 $groups = $smoke ? 1 : 5;
-// Rotate the starting position and run both directions. Each implementation
-// occupies every position equally often, including when a comparison is omitted.
+// Rotate both directions separately for the two sets of workers. Container
+// mode affects generation only, so the codec runs once per implementation.
 $names = [...array_keys($extensions), 'go'];
-$orders = [];
-for ($i = 0; $i < count($names); ++$i) {
-    $orders[] = $names;
-    if (count($names) > 2) {
-        $orders[] = array_reverse($names);
-    }
-    $names[] = array_shift($names);
-}
-$roundsPerGroup = $smoke ? 2 : count($orders);
+$generationOrders = workerOrders($names);
+$codecOrders = workerOrders(array_values(array_diff($names, ['container'])));
+$roundsPerGroup = $smoke ? 2 : count($generationOrders);
 $rounds = $groups * $roundsPerGroup;
 
 // Restart all implementations together. This limits the influence of
@@ -243,21 +261,26 @@ for ($group = 0; $group < $groups; ++$group) {
         }
         foreach ($group % 2 ? array_reverse($extensions) : $extensions as $lang => $path) {
             $workers[$lang] = startWorker([
-                PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$path", __FILE__, '--worker',
+                PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$path", __FILE__, '--worker', $lang,
             ]);
-            [$version, $mode] = fscanf($workers[$lang]['output'], '%s %s');
+            [$version, $mode, $identity] = fscanf($workers[$lang]['output'], '%s %s %s');
             if (!$version || !in_array($mode, ['batch', 'scalar', 'unsupported'], true)
-                || ($lang === 'php' && ($version !== phpversion('xid') || $mode !== 'batch'))) {
-                throw new RuntimeException("Unexpected $lang extension version or API");
+                || ($identity !== ($lang === 'container' ? 'container' : 'default'))
+                || (in_array($lang, ['php', 'container'], true) && ($version !== phpversion('xid') || $mode !== 'batch'))) {
+                throw new RuntimeException("Unexpected $lang extension version, mode or API");
             }
             $versions[$lang] = $version;
-            $modes[$lang] = $mode;
+            if ($lang !== 'container') {
+                $modes[$lang] = $mode;
+            }
         }
 
-        // Exclude the first pass, then balance every position across the measured rounds.
+        // Exclude the first pass and continue the rotation across process groups.
         for ($round = 0; $round <= $roundsPerGroup; ++$round) {
-            $order = $orders[$round % count($orders)];
+            $index = $group * $roundsPerGroup + $round;
             foreach (OPERATIONS as $op) {
+                $orders = in_array($op, GENERATION, true) ? $generationOrders : $codecOrders;
+                $order = $orders[$index % count($orders)];
                 $batch = in_array($op, BATCH_CONVERSIONS, true);
                 $conversion = in_array($op, CONVERSIONS, true);
                 $n = $batch ? ($round ? $batchIterations : $batchWarmup) : ($round ? $iterations : $warmup);
@@ -310,15 +333,23 @@ foreach (OPERATIONS as $op) {
         }
     }
     $row = array_map('summarize', $times);
-    foreach ($times as $lang => $_) {
-        if ($lang !== 'php') {
+    foreach ($modes as $lang => $_) {
+        if ($lang !== 'php' && isset($times[$lang])) {
             $row["php_over_$lang"] = round($row['php']['median_ns'] / $row[$lang]['median_ns'], 5);
+        }
+    }
+    if (in_array($op, GENERATION, true)) {
+        if (count($times['container'] ?? []) !== $rounds) {
+            throw new RuntimeException("Unexpected number of container $op samples");
+        }
+        foreach (['php', 'go'] as $lang) {
+            $row["container_over_$lang"] = round($row['container']['median_ns'] / $row[$lang]['median_ns'], 5);
         }
     }
     $results[$op] = $row;
 }
 echo json_encode([
-    'php' => PHP_VERSION, 'zts' => (bool)PHP_ZTS, 'xid' => phpversion('xid'),
+    'php' => PHP_VERSION, 'zts' => (bool)PHP_ZTS, 'xid' => phpversion('xid'), 'container_xid' => $versions['container'],
     'baseline_xid' => $versions['baseline'] ?? null, 'reference_xid' => $versions['reference'] ?? null,
     'go' => $goVersion, 'go_xid' => $goXid,
     'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'cpu' => $argv[3] === '-' ? null : (int)$argv[3],

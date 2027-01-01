@@ -10,6 +10,7 @@ require __DIR__ . '/identity.inc';
 check(str_starts_with(PHP_VERSION, $argv[2] . '.'), 'unexpected PHP version');
 // The v1.6.0 reference predates the optional machine override.
 putenv('XID_MACHINE_ID');
+putenv('XID_CONTAINER_MODE');
 verifyGoIdentity(Id::generate(), $argv[3]);
 echo "PHP and Go agree on machine ID and PID mask\n";
 $dir = $argv[1];

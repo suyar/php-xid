@@ -25,10 +25,10 @@ checkout_source() {
     fi
 }
 if [[ -z ${XID_BASELINE_DIR+x} ]]; then
-    XID_BASELINE_DIR=$(checkout_source "$work/baseline" c27b8e4420524aeed4811d3e01bcf598d923937a)
+    XID_BASELINE_DIR=$(checkout_source "$work/baseline" 95655289c7b3845ab0f28f71e1dc4dd0e519819f)
 fi
 if [[ -z ${XID_REFERENCE_DIR+x} ]]; then
-    XID_REFERENCE_DIR=$(checkout_source "$work/reference" fe6ce79a4ae69bd13541eb5a813ec39494746987)
+    XID_REFERENCE_DIR=$(checkout_source "$work/reference" c27b8e4420524aeed4811d3e01bcf598d923937a)
 fi
 export XID_BASELINE_DIR XID_REFERENCE_DIR
 base=${XID_REPORT_DIR:-reports/local}
@@ -41,6 +41,7 @@ for version in "$@"; do
         native) tests/platform/run.sh "$version" ;;
         alpine) tests/platform/alpine.sh "$version" ;;
         debian)
+            tests/containers/run.sh "$version" > "$XID_REPORT_DIR/containers.json"
             tests/cli/run.sh "$version" 2>&1 | tee "$XID_REPORT_DIR/cli.log"
             grep '^{' "$XID_REPORT_DIR/cli.log" > "$XID_REPORT_DIR/cli.json"
             tests/fpm/run.sh "$version" 2>&1 | tee "$XID_REPORT_DIR/fpm.log"

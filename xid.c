@@ -160,17 +160,39 @@ static bool xid_machine(uint8_t machine[3])
     if (overridden) {
         return true;
     }
+    bool container;
+    if (!xid_container_mode(&container)) {
+        return false;
+    }
+
     PHP_SHA256_CTX hash;
-    if (!xid_host_hash(&hash)) {
-        char hostname[256] = {0};
+    bool have_host_id = xid_host_hash(&hash);
+    char hostname[256] = {0};
+    if (container || !have_host_id) {
         if (gethostname(hostname, sizeof(hostname) - 1) != 0 || !hostname[0]) {
+            if (container) {
+                zend_throw_error(NULL, "XID_CONTAINER_MODE requires a non-empty system hostname");
+                return false;
+            }
             return php_random_bytes_throw(machine, 3) == SUCCESS;
         }
+    }
+    if (!have_host_id) {
         PHP_SHA256Init(&hash);
         PHP_SHA256Update(&hash, (unsigned char *)hostname, strlen(hostname));
     }
     unsigned char digest[32];
     PHP_SHA256Final(digest, &hash);
+    if (container) {
+        /* Include the terminating NUL and the full fixed-width source digest.
+         * Read the system hostname once, independently of HTTP Host or HOSTNAME. */
+        static const unsigned char domain[] = "xid:container:v1";
+        PHP_SHA256Init(&hash);
+        PHP_SHA256Update(&hash, domain, sizeof(domain));
+        PHP_SHA256Update(&hash, digest, sizeof(digest));
+        PHP_SHA256Update(&hash, (unsigned char *)hostname, strlen(hostname));
+        PHP_SHA256Final(digest, &hash);
+    }
     memcpy(machine, digest, 3);
     return true;
 }

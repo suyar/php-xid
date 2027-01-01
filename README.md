@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.3.0**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
+For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.4.0**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -63,7 +63,7 @@ TEST_PHP_EXECUTABLE="$(command -v php)" REPORT_EXIT_STATUS=1 \
 make install
 ```
 
-After manual installation, add `extension=xid.so` once to the relevant PHP configuration. If you used PIE, check automatic loading first with `php --ri xid`. CLI, FPM and Swoole may read different configuration files. Check the service configuration and restart the FPM or Swoole master process. Applications can require `"ext-xid": "^0.3"` in Composer.
+After manual installation, add `extension=xid.so` once to the relevant PHP configuration. If you used PIE, check automatic loading first with `php --ri xid`. CLI, FPM and Swoole may read different configuration files. Check the service configuration and restart the FPM or Swoole master process. Applications can require `"ext-xid": "^0.4"` in Composer.
 
 ## API
 
@@ -136,13 +136,53 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 - The first generation attempt reads the setting. An invalid value throws `ValueError` and allows a retry after correction. Parsing stored IDs works independently. After successful initialization the setting stays fixed until process restart or a fork into a child.
 - For PHP-FPM, put `env[XID_MACHINE_ID] = 66051` in the pool configuration and restart the workers. FastCGI parameters and HTTP headers cannot override it. Configure the environment before serving requests to avoid a request's `putenv()` affecting the worker's first generation.
 
+### Docker and collision risks
+
+**Leave both settings unset for Go rs/xid v1.6.0 machine discovery.** If replicas share a machine ID file or product UUID, use `XID_CONTAINER_MODE=1` with distinct system hostnames. When you control the assignment, give each replica its own `XID_MACHINE_ID` across all hosts writing to the same dataset. An explicit ID gives deterministic separation between those replicas.
+
+| Process environment | Machine bytes |
+| --- | --- |
+| Nonempty `XID_MACHINE_ID` | The supplied 24-bit value takes precedence. The container flag is ignored. |
+| Neither setting, or `XID_CONTAINER_MODE` empty or `0` | Default automatic discovery |
+| `XID_CONTAINER_MODE=1` with no explicit ID | First three bytes of SHA-256 over `"xid:container:v1\0"`, the full 32-byte automatic source digest and the system hostname, in that order |
+
+Container mode reads `gethostname()` once during process initialization. It ignores the `HOSTNAME` environment variable and HTTP headers. When the hostname is also the fallback machine source, both positions use that hostname. If the system hostname is empty or unavailable, generation throws `Error`. A flag other than empty, `0` or `1` throws `ValueError`. Correct the environment and retry. The PID, counter, wire format and parsing are unchanged. Go can read these IDs, but its default generator does not apply this hostname mix.
+
+For example, with an image that already includes ext-xid, set the flag on a service in Docker Compose. Give each replica a distinct system hostname. Avoid a fixed `hostname` shared by every replica.
+
+```yaml
+services:
+  php:
+    image: my-php-with-xid
+    environment:
+      XID_CONTAINER_MODE: "1"
+```
+
+For FPM pools that clear the environment, set `env[XID_CONTAINER_MODE] = 1` in the pool or pass through a per-replica override with `env[XID_MACHINE_ID] = $XID_MACHINE_ID`. Restart FPM or the Swoole master after changing the environment. Check the effective fields in a real worker on each replica, including during a rolling deployment. A separate CLI process may see different settings or file permissions.
+
+```php
+$id = Xid\Id::generate();
+printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
+```
+
+Two IDs collide only when **Unix second, three machine bytes, effective PID and counter** all match. Equal machine and PID fields identify a shared counter space. Independent processes start at random offsets, so their counter ranges can overlap even at low rates.
+
+| Risk | Mitigation |
+| --- | --- |
+| Shared or cloned `/etc/machine-id`, visible host UUID, or identical fallback hostname. Containers often reuse PID 1 and may expose the same cpuset. | Enable container mode with different hostnames, or assign distinct machine IDs. Inspect the effective fields above. |
+| Equal source and hostname, reuse of one explicit ID, or different inputs hashing to the same 24-bit value | Allocate unique explicit IDs across the deployment, including overlapping old and new replicas. Never put a single override in a shared image. |
+| PID reuse after a restart or two PIDs with the same low 16 bits and mask | Avoid reusing the same machine/PID pair within one second. Give overlapping workers separate identities. |
+| Counter wrap, a clock rollback or repeatedly passing an old timestamp | Keep clocks synchronized. Avoid reusing a fixed second. Split load across independent identities before exhausting the 24-bit space. |
+
+For strict uniqueness, enforce a unique constraint at the write boundary. On an ID conflict, generate a fresh ID and retry the write with a bounded retry policy. Investigate repeated conflicts. Container mode reduces risk and cannot guarantee uniqueness for arbitrary hostnames.
+
 ## GitHub Actions
 
 The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The table describes the configured matrix. See [GitHub Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml) for the results and artifacts of each commit, including exact PHP patch versions and build types.
 
 | Environment | PHP | Checks |
 | --- | --- | --- |
-| Debian x86-64 and ARM64 | 8.2–8.6 | CLI and FPM in Docker, PHPT, Go interoperability and benchmarks, PHP memory stress, PIE |
+| Debian x86-64 and ARM64 | 8.2–8.6 | CLI and FPM in Docker, PHPT, Go interoperability and benchmarks, PHP memory stress, PIE, [multi-container uniqueness](tests/containers/run.sh) |
 | [Alpine x86-64](tests/platform/alpine.sh) | 8.2–8.6 | CLI and FPM in one musl container, PHPT, Go interoperability and benchmarks, PHP memory stress |
 | Ubuntu 24.04 x86-64 | 8.2–8.6 | Native [CLI](tests/platform/run.sh) and [FPM](tests/fpm/ubuntu.sh), PHPT, Go interoperability and benchmarks |
 | macOS ARM64 | 8.2–8.6 | Native build, PHPT, Go interoperability and benchmarks |
@@ -150,12 +190,13 @@ The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manua
 | [Swoole 6.1.15](https://github.com/swoole/swoole-src/blob/v6.1.15/composer.json#L6-L8) | 8.2–8.4 | HTTP coroutines, worker reloads, benchmarks and additional thread tests on 8.4 |
 | [Swoole 6.2.8](https://github.com/swoole/swoole-src/blob/v6.2.8/composer.json#L6-L8) and [6.3.3](https://github.com/swoole/swoole-src/blob/v6.3.3/composer.json#L6-L8) | 8.2–8.5 | HTTP coroutines, worker reloads, benchmarks and additional thread tests on 8.5 |
 
-The [Swoole matrix script](tests/swoole/matrix.py) intersects each upstream tag's `require.php` constraint with the target PHP versions. Each series also gets a four-thread test on its highest compatible PHP version.
+The [Swoole matrix script](tests/swoole/matrix.py) intersects each upstream tag's `require.php` constraint with the target PHP versions. Each series also gets a four-thread test on its highest compatible PHP version. Each combination runs with the container flag off and on. The artifacts include `swoole.json` and `swoole-container.json`.
 
-All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php) for FPM. They verify counter continuity over 1,000 requests to one worker, concurrent requests to two workers and recycling after eight requests per worker. The tests also check pool-level machine IDs and send a conflicting FastCGI parameter to verify isolation. On Debian, [PIE 1.6.4](tests/pie/run.sh) installs the extension from source and by package name from a local path repository in separate containers. A fresh PHP process checks automatic loading after each installation.
+All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php) for FPM. They verify counter continuity over 1,000 requests to one worker, concurrent requests to two workers and recycling after eight requests per worker. The tests also check pool-level machine IDs and send a conflicting FastCGI parameter to verify isolation. On Debian, [PIE 1.6.4](tests/pie/run.sh) installs the extension from source and by package name from a local path repository in separate containers. A fresh PHP process checks automatic loading after each installation. In `fpm.json`, `bench` and `container_bench` compare two single-worker pools with the container flag off and on.
 
 ### Correctness and coverage
 
+- Every Debian job starts three real containers with a shared synthetic `/etc/machine-id`, separate hostnames and PHP as PID 1. Each generates six million IDs per mode at a fixed Unix second. The test checks every ID and computes the exact union of counter ranges per machine and effective PID. It requires zero duplicates in container mode. With identical effective PIDs, the default comparison deliberately exceeds 2²⁴ and must reproduce overlap. This is a stress case, not a production collision rate. See `containers.json` for both counts, repeated-hostname and explicit-ID checks.
 - PHPT covers immutability, exceptions, comparisons, JSON, date boundaries, PDO SQLite, signatures and type coercion.
 - Each CLI build runs the [PHP interoperability checks](tests/cli/interop.php) against the [Go reference program](tests/reference/main.go). PHP checks 4,096 binary/text pairs in both directions, individually and in a batch, and tries all 256 byte values at each of 20 text positions (5,120 cases). Go then verifies the bytes, canonical text and uniqueness of 4,096 PHP-generated IDs at a fixed timestamp.
 - CLI and FPM [launch the reference program](tests/cli/identity.inc) under the same user in the same environment as PHP. With automatic discovery enabled, the tests compare machine bytes and PID masks. Each process computes its mask by XORing the effective PID with the low 16 bits of its own OS PID.
@@ -166,7 +207,7 @@ All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php
 
 ### Performance
 
-The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.3.0**, **0.2.3** (`c27b8e4`), **0.2.2** (`fe6ce79`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 11 operations. The varied inputs and all four conversions share a sequence of 256 precomputed IDs.
+The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.0**, **0.3.0** (`9565528`), **0.2.3** (`c27b8e4`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 11 operations. The varied inputs and all four conversions share a sequence of 256 precomputed IDs.
 
 | Operation | PHP | Go |
 | --- | --- | --- |
@@ -184,11 +225,11 @@ The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.3.0**, **0.2.3** (
 
 The parsing benchmarks include the cost of returning an ID. Go returns a `[12]byte` value that the compiler can copy directly. PHP creates a distinct, reference-counted `Xid\Id` object on each call and releases the previous result when the loop replaces it. The PHP/Go ratio includes this difference in object lifetime.
 
-For batch comparisons, 0.2.3 loops over the single-ID conversion methods in PHP, including splitting the input or concatenating the output. Go loops over the corresponding rs/xid methods. A dash for 0.2.2 indicates that it lacks the four conversion methods.
+PHP 0.4.0 and 0.3.0 use native batch methods. PHP 0.2.3 loops over the single-ID conversions, including splitting the input or concatenating the output. Go loops over the corresponding rs/xid methods.
 
-CI starts five independent groups of four fresh processes. Rotating the starting position and reversing each order gives eight measured rounds per group and **40 rounds in total**. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
+CI starts five groups of five fresh processes. Generation runs in two separate 0.4.0 workers, one with default discovery and one with `XID_CONTAINER_MODE=1`. Other operations use the default worker only. The comparison rotates the order in both directions for ten rounds per group, **50 measured rounds in total**. Initialization and hostname lookup happen before timing. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
 
-The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.2.3 and 0.2.2. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
+The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.3.0 and 0.2.3. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning. The two generation rows also include `container_over_php` and `container_over_go` in `compare.json`.
 
 The separate [PHP CLI benchmark](bench/cli.php) in `cli.json` compares direct conversion with the equivalent two-step operation on the same fixed ID.
 
@@ -219,7 +260,7 @@ tests/local.sh native 8.4
 
 ### Debian and Alpine in Docker
 
-On a Linux host with Docker, list one or more PHP versions to test in sequence. Both modes also run the FPM FastCGI checks and benchmark.
+On a Linux host with Docker, list one or more PHP versions to test in sequence. Both modes also run the FPM FastCGI checks and benchmark. Debian also runs the [multi-container check](tests/containers/run.sh) on each selected version. To run that check on its own, use `tests/containers/run.sh 8.4`.
 
 ```bash
 tests/local.sh debian 8.2 8.3 8.4 8.5 8.6
@@ -230,7 +271,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 Reports go to `reports/local/<mode>-<version>/` by default. `XID_REPORT_DIR` changes the parent directory. For example, the Alpine command above writes the PHP 8.4 comparison to `reports/check/alpine-8.4/compare.json`.
 
-The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.2.3 and `XID_REFERENCE_DIR` for 0.2.2.
+The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.3.0 and `XID_REFERENCE_DIR` for 0.2.3.
 
 For a quick Docker check, run the CLI comparison with two measured rounds and 4,096 retained items per process. The second command runs the full parallel comparison separately.
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Xid\Id;
 
 require __DIR__ . '/../bench.inc';
+require __DIR__ . '/../cli/identity.inc';
 
 function waitForWorkers(int $expected): array
 {
@@ -45,7 +46,7 @@ function verify(array $workers): void
 {
     $cpuset = (string) @file_get_contents('/proc/self/cpuset');
     $pidMask = strlen($cpuset) > 1 ? crc32($cpuset) : 0;
-    $machine = Id::generate()->machine();
+    $machine = xidExpectedMachine(getenv('XID_CONTAINER_MODE', true) === '1');
     $counters = [];
     for ($batch = 0; $batch < 8; ++$batch) {
         $pending = [];
@@ -90,6 +91,7 @@ if (!posix_kill((int) $argv[3], SIGUSR1)) {
 verify(waitForWorkers(4));
 echo json_encode([
     'sapi' => 'swoole-http', 'php' => PHP_VERSION, 'swoole' => swoole_version(),
+    'container_mode' => getenv('XID_CONTAINER_MODE', true) === '1',
     'xid' => phpversion('xid'), 'workers' => 2, 'reloads' => 1,
     'bench' => benchmarkXidRequests(static fn (string $mode) => response(request($mode))),
 ], JSON_THROW_ON_ERROR), PHP_EOL;
