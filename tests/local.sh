@@ -13,11 +13,13 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # A source archive can still run against Go without a Git history.
 checkout_source() {
-    local dest=$1 rev=$2
+    local dest=$1 rev=$2 header
     if git cat-file -e "$rev^{commit}" 2>/dev/null; then
         mkdir "$dest"
         local files=(config.m4 xid.c xid_core.h php_xid.h)
-        if git cat-file -e "$rev:xid_machine.h" 2>/dev/null; then files+=(xid_machine.h); fi
+        for header in xid_machine.h xid_windows.h; do
+            if git cat-file -e "$rev:$header" 2>/dev/null; then files+=("$header"); fi
+        done
         git archive "$rev" "${files[@]}" | tar -x -C "$dest"
         echo "$dest"
     else
@@ -25,10 +27,10 @@ checkout_source() {
     fi
 }
 if [[ -z ${XID_BASELINE_DIR+x} ]]; then
-    XID_BASELINE_DIR=$(checkout_source "$work/baseline" 827507b5f950a0ebcbcc28568fdb4ed69bded1be)
+    XID_BASELINE_DIR=$(checkout_source "$work/baseline" 2c6582f2e4eebbdefef982c19cdcbfdc77ec68aa)
 fi
 if [[ -z ${XID_REFERENCE_DIR+x} ]]; then
-    XID_REFERENCE_DIR=$(checkout_source "$work/reference" 22dca68e69a049b5bd87007449b9f7ddfefe5b44)
+    XID_REFERENCE_DIR=$(checkout_source "$work/reference" 827507b5f950a0ebcbcc28568fdb4ed69bded1be)
 fi
 export XID_BASELINE_DIR XID_REFERENCE_DIR
 base=${XID_REPORT_DIR:-reports/local}

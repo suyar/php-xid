@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from bench.compare.summary import check_first_calls, check_stats
 from bench.resources.summary import change, check_pair, throughput
 
-BASE, REF, GO = "0.4.1", "0.4.0", "v1.6.0"
+BASE, REF, GO = "0.4.2", "0.4.1", "v1.6.0"
 PHP = ["8.2", "8.3", "8.4", "8.5", "8.6"]
 PLATFORMS = "debian-X64 debian-ARM64 alpine-x64 ubuntu-x64 macos-arm64 windows-x64-nts windows-x64-ts".split()
 OPS = ("generate generateString encode fromString fromStringVaried fromBytes fromBytesVaried "
@@ -53,7 +53,7 @@ def cli(folder, php, platform):
           and set(d["operations"]) == set(OPS), folder)
     check((d["batch_iterations"], d["batch_warmup"]) == (782, 40)
           and d["conversion_modes"] == dict(php="batch", baseline="batch", reference="batch", go="scalar")
-          and d["bytes_to_ids_modes"] == dict(php="batch", baseline="scalar", reference="scalar", go="scalar"), folder)
+          and d["bytes_to_ids_modes"] == dict(php="batch", baseline="batch", reference="scalar", go="scalar"), folder)
     check(d["first_call"]["baseline_container_xid"] == BASE, folder)
     cold = check_first_calls(d)
     peak = d["memory"]["batch_peak"]
@@ -242,11 +242,11 @@ def report(zh, url, rows, services, threads, controls, cov):
                          "按平台汇总时取五个 PHP 版本的中位数，按 PHP 版本汇总时取七种平台配置的中位数。各任务报告配对耗时"
                          "变化的中位数及未缩放的 MAD（百分点），负值表示耗时下降。稳态测试每项 50 轮。"
                          "Go 批量转换使用单条循环。[全部版本](benchmarks.csv)"),
-            tr(f"`bytesToIds` reads 256 packed IDs per call. ext-xid {VERSION} returns a list of independent objects. "
-               f"Versions {BASE} and {REF} loop over `substr` and `Id::fromBytes`. Go calls `xid.FromBytes` on "
+            tr(f"`bytesToIds` reads 256 packed IDs per call. ext-xid {VERSION} and {BASE} create the list in one native call. "
+               f"Version {REF} loops over `substr` and `Id::fromBytes`. Go calls `xid.FromBytes` on "
                "12-byte views and allocates one contiguous `[]xid.ID` per batch. The time ratio includes PHP object "
                "allocation and reference counting.",
-               f"`bytesToIds` 每批读取 256 个紧密排列的二进制 ID。扩展 {VERSION} 返回独立对象列表，{BASE} 和 {REF} "
+               f"`bytesToIds` 每批读取 256 个紧密排列的二进制 ID。扩展 {VERSION} 和 {BASE} 均通过一次原生调用创建独立对象列表，{REF} "
                "逐条调用 `substr` 与 `Id::fromBytes`。Go 在原缓冲区上逐条切出 12 字节，调用 `xid.FromBytes`，"
                "每批分配一段连续的 `[]xid.ID`。耗时比包含 PHP 对象分配和引用计数的开销。"),
             tr("CSV files include the extra PHP peak heap for text conversions of 65,536 IDs in one batch or chunks of 256.",

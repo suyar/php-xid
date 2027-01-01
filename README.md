@@ -29,28 +29,28 @@ Match the extension to your PHP module ABI, architecture and thread mode (NTS or
 
 ### Install with PIE
 
-Once [Packagist](https://packagist.org/packages/suyar/php-xid) indexes the v0.4.2 tag, use the [PHP Installer for Extensions](https://github.com/php/pie) to install this exact version. PIE builds from source on Linux and macOS. On Windows x64 it selects a prebuilt ZIP for your PHP version, thread mode and compiler.
+Once [Packagist](https://packagist.org/packages/suyar/php-xid) indexes the v0.4.3 tag, use the [PHP Installer for Extensions](https://github.com/php/pie) to install this exact version. PIE builds from source on Linux and macOS. On Windows x64 it selects a prebuilt ZIP for your PHP version, thread mode and compiler.
 
 ```sh
-pie install suyar/php-xid:0.4.2
+pie install suyar/php-xid:0.4.3
 php --ri xid
 ```
 
-If you downloaded the PHAR, replace `pie` with `php /path/to/pie.phar`. Check that the output shows version `0.4.2`. If you run FPM or Swoole, verify its PHP configuration and restart the master process.
+If you downloaded the PHAR, replace `pie` with `php /path/to/pie.phar`. Check that the output shows version `0.4.3`. If you run FPM or Swoole, verify its PHP configuration and restart the master process.
 
-See the [release notes](docs/releases/v0.4.2.md) for deployment guidance. For manual installation, download the [v0.4.2 release assets](https://github.com/suyar/php-xid/releases/tag/v0.4.2) and compare the SHA-256 digest of each archive with its entry in `SHA256SUMS`.
+See the [release notes](docs/releases/v0.4.3.md) for deployment guidance. For manual installation, download the [v0.4.3 release assets](https://github.com/suyar/php-xid/releases/tag/v0.4.3) and compare the SHA-256 digest of each archive with its entry in `SHA256SUMS`.
 
 ### Manual installation on Windows x64
 
 1. Check the PHP version and **Thread Safety** in `php -i`. Select TS if enabled or NTS if disabled.
-2. Extract `php-xid-0.4.2-windows-x64.zip`. Choose the matching directory, such as `php-8.4-windows-x64-nts` for PHP 8.4 NTS.
+2. Extract `php-xid-0.4.3-windows-x64.zip`. Choose the matching directory, such as `php-8.4-windows-x64-nts` for PHP 8.4 NTS.
 3. Copy `php_xid.dll` to `extension_dir`, add `extension=php_xid.dll` to the target `php.ini`, restart the service and verify with `php --ri xid`.
 
 For source builds, see [config.w32](config.w32).
 
 ### Local PIE installation on Linux
 
-From the repository root or the extracted `php-xid-0.4.2.tar.gz`, run a [local installation](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work) without waiting for Packagist indexing.
+From the repository root or the extracted `php-xid-0.4.3.tar.gz`, run a [local installation](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work) without waiting for Packagist indexing.
 
 ```bash
 pie install
@@ -240,7 +240,7 @@ The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manua
 
 The `xid-results` artifact includes [verified](tests/report.py) English and Chinese summaries, `benchmarks.csv`, a CSV for each PHP minor version, a Windows x64 DLL archive and SHA-256 checksums. Run `sha256sum -c SHA256SUMS` in the extracted directory. Each job also retains its own measurements.
 
-CI builds the source, Windows PIE archives and benchmark reports in the `xid-release` artifact and runs [installation checks](.github/workflows/pie.yml) on Linux and Windows. Pushing a stable tag such as `v0.4.2` starts the [release workflow](.github/workflows/release.yml). It requires a successful push build of the same commit on `main`, publishes the tested files, verifies their digests, syncs Packagist and installs the public package on PHP 8.2–8.6. To resume a release, rerun the failed jobs on that tag.
+CI builds the source, Windows PIE archives and benchmark reports in the `xid-release` artifact and runs [installation checks](.github/workflows/pie.yml) on Linux and Windows. Pushing a stable tag such as `v0.4.3` starts the [release workflow](.github/workflows/release.yml). It requires a successful push build of the same commit on `main`, publishes the tested files, verifies their digests, syncs Packagist and installs the public package on PHP 8.2–8.6. To resume a release, rerun the failed jobs on that tag.
 
 For each stable `vX.Y.Z` release, GitHub Actions syncs the tagged [`stubs/`](stubs/) directory to [`suyar/php-xid-stubs`](https://github.com/suyar/php-xid-stubs) and publishes the same version on [GitHub Releases](https://github.com/suyar/php-xid-stubs/releases) and [Packagist](https://packagist.org/packages/suyar/php-xid-stubs).
 
@@ -278,7 +278,7 @@ PIE 1.6.4 does not expose Composer’s `php-64bit` platform package for the targ
 
 ### Performance
 
-The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.2**, **0.4.1** (`827507b`), **0.4.0** (`22dca68`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 12 operations. The varied inputs and all five conversions share a sequence of 256 precomputed IDs.
+The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.3**, **0.4.2** (`2c6582f`), **0.4.1** (`827507b`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 12 operations. The varied inputs and all five conversions share a sequence of 256 precomputed IDs.
 
 | Operation | PHP | Go |
 | --- | --- | --- |
@@ -297,13 +297,13 @@ The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.2**, **0.4.1** (
 
 The parsing benchmarks include the cost of returning an ID. Go returns a `[12]byte` value that the compiler can copy directly. PHP creates a distinct, reference-counted `Xid\Id` object on each call and releases the previous result when the loop replaces it. The PHP/Go ratio includes this difference in object lifetime.
 
-All three extension versions use native methods for batch text conversions. For `bytesToIds`, versions 0.4.1 and 0.4.0 use a PHP loop with `substr()` and `fromBytes()` to build the same list of objects. Go stores its 12-byte values contiguously in a slice. Each implementation checks the entire final batch after timing.
+All three extension versions use native methods for batch text conversions. Versions 0.4.3 and 0.4.2 also use native `bytesToIds()`. Version 0.4.1 uses a PHP loop with `substr()` and `fromBytes()` to build the same list of objects. Go stores its 12-byte values contiguously in a slice. Each implementation checks the entire final batch after timing.
 
-CI starts five groups of five fresh processes. Generation runs in two separate 0.4.2 workers, one with default discovery and one with `XID_CONTAINER_MODE=1`. Other operations use the default worker only. The comparison rotates the order in both directions for ten rounds per group, **50 measured rounds in total**. Initialization and hostname lookup happen before timing. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
+CI starts five groups of five fresh processes. Generation runs in two separate 0.4.3 workers, one with default discovery and one with `XID_CONTAINER_MODE=1`. Other operations use the default worker only. The comparison rotates the order in both directions for ten rounds per group, **50 measured rounds in total**. Initialization and hostname lookup happen before timing. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
 
-`first_call.generateString` measures lazy initialization separately, excluding interpreter startup and extension loading. CI uses 20 fresh processes per configuration. Both 0.4.2 and 0.4.1 run in default and container modes, alternating which version goes first. Version 0.4.0 runs in default mode. Each worker’s machine field is checked outside timing. Go v1.6.0 initializes at package load, so these PHP measurements have no direct Go counterpart.
+`first_call.generateString` measures lazy initialization separately, excluding interpreter startup and extension loading. CI uses 20 fresh processes per configuration. Both 0.4.3 and 0.4.2 run in default and container modes, alternating which version goes first. Version 0.4.1 runs in default mode. Each worker’s machine field is checked outside timing. Go v1.6.0 initializes at package load, so these PHP measurements have no direct Go counterpart.
 
-The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.4.1 and 0.4.0. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning. The two generation rows also include `container_over_php` and `container_over_go` in `compare.json`.
+The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.4.2 and 0.4.1. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning. The two generation rows also include `container_over_php` and `container_over_go` in `compare.json`.
 
 For comparisons, `paired` records the median of the changes calculated within each round and their median absolute deviation (MAD) in percentage points. A small change relative to the MAD can reflect scheduling noise. The original ratios of independent medians remain available in the individual JSON reports.
 
@@ -348,7 +348,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 Reports go to `reports/local/<mode>-<version>/` by default. `XID_REPORT_DIR` changes the parent directory. For example, the Alpine command above writes the PHP 8.4 comparison to `reports/check/alpine-8.4/compare.json`.
 
-The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.4.1 and `XID_REFERENCE_DIR` for 0.4.0.
+The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.4.2 and `XID_REFERENCE_DIR` for 0.4.1.
 
 For a quick Docker check, run the CLI comparison with two measured rounds and 4,096 retained items per process. The second command runs the full parallel comparison separately.
 

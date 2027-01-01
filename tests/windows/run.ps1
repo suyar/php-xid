@@ -76,10 +76,10 @@ function New-XidComparisonDll {
 
 $compare = @()
 if ($env:XID_BASELINE_DIR) {
-    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.4.1'))
+    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.4.2'))
 }
 if ($env:XID_REFERENCE_DIR) {
-    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.4.0'))
+    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.4.1'))
 }
 python bench/compare/run.py $Version --extension $dll --php $php @compare > "$reports/compare.json"
 python bench/compare/summary.py "$reports/compare.json" >> $env:GITHUB_STEP_SUMMARY
