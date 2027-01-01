@@ -25,17 +25,30 @@ var_dump($copy->compare($id) === 0);    // true
 
 扩展必须匹配 PHP 模块 ABI、系统架构与线程模式（NTS 或 ZTS）。在 Linux 或 macOS 上从源码构建时，需要与目标 PHP 配套的开发头文件、`phpize`、`php-config`、支持 C11 原子操作的编译器、Autoconf 和 Make。
 
-### Windows x64
+### 使用 PIE 安装
 
-1. 用 `php -i` 查看 **Thread Safety**，enabled 选择 TS，disabled 选择 NTS。
-2. 在 [GitHub Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml) 的成功运行中下载匹配的 `php-8.x-windows-x64-ts` 或 `php-8.x-windows-x64-nts` 附件。仅使用来源可信且与 PHP 版本和 ABI 匹配的构建。
+[Packagist](https://packagist.org/packages/suyar/php-xid) 同步 v0.4.2 标签后，可以用 [PHP Installer for Extensions](https://github.com/php/pie) 安装指定版本。PIE 在 Linux 和 macOS 上从源码编译，在 Windows x64 上按 PHP 版本、线程模式和编译器选择预编译的 ZIP 包。
+
+```sh
+pie install suyar/php-xid:0.4.2
+php --ri xid
+```
+
+若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。确认输出的扩展版本为 `0.4.2`。如果使用 FPM 或 Swoole，还要检查服务的 PHP 配置并重启主进程。
+
+部署注意事项见[发布说明](docs/releases/v0.4.2.zh-CN.md)。手动安装时，从 [v0.4.2 发布页](https://github.com/suyar/php_xid/releases/tag/v0.4.2) 下载所需文件，并将每个压缩包的 SHA-256 摘要与 `SHA256SUMS` 中的对应项核对。
+
+### 手动安装（Windows x64）
+
+1. 用 `php -i` 查看 PHP 版本和 **Thread Safety**，enabled 选择 TS，disabled 选择 NTS。
+2. 解压 `php-xid-0.4.2-windows-x64.zip`，选择对应的目录。例如，PHP 8.4 NTS 对应 `php-8.4-windows-x64-nts`。
 3. 将 `php_xid.dll` 复制到 `extension_dir`，在目标 `php.ini` 中写入 `extension=php_xid.dll`，重启服务，执行 `php --ri xid` 验证。
 
 源码构建入口见 [config.w32](config.w32)。
 
-### PIE（Linux）
+### 使用 PIE 从本地源码安装（Linux）
 
-安装 [PHP Installer for Extensions](https://github.com/php/pie) 后，在解压的源码根目录或仓库根目录执行[本地安装](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work)。
+在解压 `php-xid-0.4.2.tar.gz` 后的源码根目录或仓库根目录执行[本地安装](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work)，无需等待 Packagist 索引同步。
 
 ```bash
 pie install
@@ -43,7 +56,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.4.2**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
+要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -204,6 +217,10 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 [工作流](.github/workflows/ci.yml)在 push、pull request 和手动触发时执行。以下为配置范围，每次提交的实际结果及下载附件见 [Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml)。精确 PHP 补丁版本和构建类型随报告记录。
 
 `xid-results` 附件提供[自动校验](tests/report.py)后的中英文报告、`benchmarks.csv`、各 PHP 小版本的 CSV、Windows x64 DLL 压缩包和 SHA-256 校验值。解压后可执行 `sha256sum -c SHA256SUMS` 验证。各任务还保留自己的原始测量数据。
+
+CI 将源码、Windows PIE 安装包和基准报告打包为 `xid-release`，并在 Linux 和 Windows 上[验证安装](.github/workflows/pie.yml)。推送 `v0.4.2` 这样的正式版本标签后，[发布工作流](.github/workflows/release.yml)会检查同一提交在 `main` 分支的推送测试是否通过，发布已验证的文件，核对摘要，再同步 Packagist，逐个验证 PHP 8.2–8.6 的公网安装。若流程中断，可在该标签上重跑失败的任务。
+
+自动发布需要在仓库 Secrets 中配置 `PACKAGIST_USERNAME` 和 `PACKAGIST_TOKEN`。首次注册需要主 API 令牌，之后建议更换为仅用于更新的安全令牌。
 
 | 环境 | PHP | 检查项 |
 | --- | --- | --- |

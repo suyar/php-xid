@@ -18,5 +18,8 @@ if ($second->timestamp() !== 1234567890 || $second->counter() !== (($first->coun
 if (bin2hex(Id::fromString('9m4e2mr0ui3e8a215n4g')->bytes()) !== '4d88e15b60f486e428412dc9') {
     throw new RuntimeException('Go fixture mismatch after installation');
 }
+if (Id::bytesToIds($first->bytes() . $second->bytes()) != [$first, $second]) {
+    throw new RuntimeException('Binary batch round trip failed after installation');
+}
 
 printf("PIE verified ext-xid %s on PHP %s %s\n", phpversion('xid'), PHP_VERSION, PHP_ZTS ? 'ZTS' : 'NTS');

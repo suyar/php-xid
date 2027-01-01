@@ -25,17 +25,30 @@ var_dump($copy->compare($id) === 0);    // true
 
 Match the extension to your PHP module ABI, architecture and thread mode (NTS or ZTS). Building from source on Linux or macOS requires matching PHP development headers, `phpize`, `php-config`, a compiler with C11 atomics, Autoconf and Make.
 
-### Windows x64
+### Install with PIE
 
-1. Check **Thread Safety** in `php -i`. Select TS if enabled or NTS if disabled.
-2. Download the matching `php-8.x-windows-x64-ts` or `php-8.x-windows-x64-nts` artifact from a successful [GitHub Actions run](https://github.com/suyar/php_xid/actions/workflows/ci.yml). Use a trusted build for your PHP version and ABI.
+Once [Packagist](https://packagist.org/packages/suyar/php-xid) indexes the v0.4.2 tag, use the [PHP Installer for Extensions](https://github.com/php/pie) to install this exact version. PIE builds from source on Linux and macOS. On Windows x64 it selects a prebuilt ZIP for your PHP version, thread mode and compiler.
+
+```sh
+pie install suyar/php-xid:0.4.2
+php --ri xid
+```
+
+If you downloaded the PHAR, replace `pie` with `php /path/to/pie.phar`. Check that the output shows version `0.4.2`. If you run FPM or Swoole, verify its PHP configuration and restart the master process.
+
+See the [release notes](docs/releases/v0.4.2.md) for deployment guidance. For manual installation, download the [v0.4.2 release assets](https://github.com/suyar/php_xid/releases/tag/v0.4.2) and compare the SHA-256 digest of each archive with its entry in `SHA256SUMS`.
+
+### Manual installation on Windows x64
+
+1. Check the PHP version and **Thread Safety** in `php -i`. Select TS if enabled or NTS if disabled.
+2. Extract `php-xid-0.4.2-windows-x64.zip`. Choose the matching directory, such as `php-8.4-windows-x64-nts` for PHP 8.4 NTS.
 3. Copy `php_xid.dll` to `extension_dir`, add `extension=php_xid.dll` to the target `php.ini`, restart the service and verify with `php --ri xid`.
 
 For source builds, see [config.w32](config.w32).
 
-### PIE on Linux
+### Local PIE installation on Linux
 
-Install the [PHP Installer for Extensions](https://github.com/php/pie), then run a [local installation](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work) from the repository root or an extracted source archive.
+From the repository root or the extracted `php-xid-0.4.2.tar.gz`, run a [local installation](https://github.com/php/pie/blob/1.6.4/docs/extension-maintainers.md#checking-the-extension-will-work) without waiting for Packagist indexing.
 
 ```bash
 pie install
@@ -43,7 +56,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.4.2**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
+To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -204,6 +217,10 @@ For strict uniqueness, enforce a unique constraint at the write boundary. On an 
 The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The table describes the configured matrix. See [GitHub Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml) for the results and artifacts of each commit, including exact PHP patch versions and build types.
 
 The `xid-results` artifact includes [verified](tests/report.py) English and Chinese summaries, `benchmarks.csv`, a CSV for each PHP minor version, a Windows x64 DLL archive and SHA-256 checksums. Run `sha256sum -c SHA256SUMS` in the extracted directory. Each job also retains its own measurements.
+
+CI builds the source, Windows PIE archives and benchmark reports in the `xid-release` artifact and runs [installation checks](.github/workflows/pie.yml) on Linux and Windows. Pushing a stable tag such as `v0.4.2` starts the [release workflow](.github/workflows/release.yml). It requires a successful push build of the same commit on `main`, publishes the tested files, verifies their digests, syncs Packagist and installs the public package on PHP 8.2–8.6. To resume a release, rerun the failed jobs on that tag.
+
+Set repository secrets `PACKAGIST_USERNAME` and `PACKAGIST_TOKEN` for automatic publication. First registration requires the main API token. Replace it with the safe token for subsequent updates.
 
 | Environment | PHP | Checks |
 | --- | --- | --- |

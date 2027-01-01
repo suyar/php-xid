@@ -5,9 +5,7 @@ cd "$(dirname "$0")/../.."
 version=${1:?Usage: tests/pie/run.sh PHP_VERSION}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-phar="$work/pie.phar"
-curl -fsSL --retry 3 -o "$phar" https://github.com/php/pie/releases/download/1.6.4/pie.phar
-echo "16e87b4e3870dc3045690afaf0b6833dab4af23b418cebd121aedb96ffe1946d  $phar" | sha256sum -c -
+tests/pie/download.sh "$work/pie.phar"
 
 # Use the full source archive, including any new headers or build files. In
 # local development, include tracked changes that have yet to be committed.
