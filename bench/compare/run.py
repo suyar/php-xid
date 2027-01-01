@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Run the comparison with an existing native PHP build and xid extension."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def pin_cpu():
+    # Both child processes inherit the affinity of this launcher.
+    if sys.platform == "linux":
+        cpu = min(os.sched_getaffinity(0))
+        os.sched_setaffinity(0, {cpu})
+        return str(cpu)
+    if os.name == "nt":
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel.GetCurrentProcess())
+        allowed, system = ctypes.c_size_t(), ctypes.c_size_t()
+        if not kernel.GetProcessAffinityMask(handle, ctypes.byref(allowed), ctypes.byref(system)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        bit = allowed.value & -allowed.value
+        if not kernel.SetProcessAffinityMask(handle, ctypes.c_size_t(bit)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return str(bit.bit_length() - 1)
+    # macOS schedules both single-threaded loops without a hard CPU binding.
+    return "-"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version", choices=["8.2", "8.3", "8.4", "8.5", "8.6"])
+    parser.add_argument("--php", default="php")
+    parser.add_argument("--extension", required=True, type=Path)
+    parser.add_argument("--smoke", action="store_true")
+    args = parser.parse_args()
+    extension = args.extension.resolve(strict=True).as_posix()
+    here = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as work:
+        go = Path(work) / ("go-xid.exe" if os.name == "nt" else "go-xid")
+        subprocess.run(
+            ["go", "build", "-mod=readonly", "-o", go, here / "main.go"],
+            cwd=here.parents[1] / "tests/reference",
+            env=dict(os.environ, GOWORK="off", CGO_ENABLED="0"), check=True,
+        )
+        command = [
+            args.php, "-n", "-d", "display_errors=stderr", "-d", f"extension={extension}", here / "main.php",
+            args.version, go, pin_cpu(),
+        ]
+        if args.smoke:
+            command.append("--smoke")
+        report = Path(work) / "compare.json"
+        with report.open("wb") as out:
+            subprocess.run(command, stdout=out, check=True)
+        subprocess.run([sys.executable, here / "summary.py", report], stdout=sys.stderr, check=True)
+        sys.stdout.buffer.write(report.read_bytes())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,574 @@
+#ifdef HAVE_CONFIG_H
+# include "config.h"
+#endif
+
+#include "php_xid.h"
+#include "xid_core.h"
+#include "Zend/zend_interfaces.h"
+#include "ext/date/php_date.h"
+#include "ext/hash/php_hash.h"
+#include "ext/hash/php_hash_sha.h"
+#include "ext/json/php_json.h"
+#include "ext/random/php_random.h"
+#include "ext/standard/crc32.h"
+#include "ext/standard/info.h"
+#include <stddef.h>
+#include <time.h>
+#ifndef PHP_WIN32
+# include <unistd.h>
+#endif
+#ifdef __linux__
+# include <sys/mman.h>
+#elif defined(__APPLE__)
+# include <CoreFoundation/CoreFoundation.h>
+# include <IOKit/IOKitLib.h>
+#endif
+
+typedef struct {
+    uint8_t raw[XID_BYTES];
+    zend_object std;
+} xid_object;
+
+static zend_class_entry *xid_ce;
+static zend_object_handlers xid_handlers;
+static uint8_t xid_table[256];
+static const uint8_t xid_nil[XID_BYTES] = {0};
+/* Shared by every thread and request in the process, never request-allocated. */
+static xid_generator generator;
+
+#if defined(__linux__) && defined(MADV_WIPEONFORK)
+/* Linux clears this anonymous page in every descendant, including nested
+ * forks. The parent keeps its PID. No callback into an unloaded DSO is needed. */
+static _Atomic int *xid_pid_cache;
+
+static void xid_init_pid_cache(void)
+{
+    const size_t size = sizeof(*xid_pid_cache);
+    void *page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) {
+        return;
+    }
+    if (madvise(page, size, MADV_WIPEONFORK) != 0) {
+        munmap(page, size);
+        return;
+    }
+    xid_pid_cache = page;
+    atomic_init(xid_pid_cache, 0);
+}
+#endif
+
+static inline int xid_current_pid(void)
+{
+#if defined(__linux__) && defined(MADV_WIPEONFORK)
+    if (EXPECTED(xid_pid_cache != NULL)) {
+        int pid = atomic_load_explicit(xid_pid_cache, memory_order_relaxed);
+        if (UNEXPECTED(pid == 0)) {
+            pid = getpid();
+            atomic_store_explicit(xid_pid_cache, pid, memory_order_relaxed);
+        }
+        return pid;
+    }
+#endif
+#ifdef PHP_WIN32
+    return (int)GetCurrentProcessId();
+#else
+    return getpid();
+#endif
+}
+
+#ifdef PHP_WIN32
+static bool xid_host_hash(PHP_SHA256_CTX *hash)
+{
+    /* rs/xid reads the 64-bit registry view, preserving the GUID's case. */
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", 0,
+                      KEY_READ | KEY_WOW64_64KEY, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    WCHAR guid[37] = {0};
+    DWORD bytes = sizeof(guid);
+    LSTATUS result = RegQueryValueExW(key, L"MachineGuid", NULL, NULL, (BYTE *)guid, &bytes);
+    RegCloseKey(key);
+    char utf8[37];
+    if (result != ERROR_SUCCESS || guid[36] != 0 ||
+        WideCharToMultiByte(CP_UTF8, 0, guid, -1, utf8, sizeof(utf8), NULL, NULL) != 37) {
+        return false;
+    }
+    PHP_SHA256Init(hash);
+    PHP_SHA256Update(hash, (unsigned char *)utf8, 36);
+    return true;
+}
+#elif defined(__APPLE__)
+/* Match rs/xid's lowercase IOPlatformUUID without starting an ioreg process. */
+static bool xid_host_hash(PHP_SHA256_CTX *hash)
+{
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault,
+        IOServiceMatching("IOPlatformExpertDevice"));
+    if (!service) {
+        return false;
+    }
+    CFTypeRef uuid = IORegistryEntryCreateCFProperty(service, CFSTR("IOPlatformUUID"),
+        kCFAllocatorDefault, 0);
+    IOObjectRelease(service);
+    if (!uuid) {
+        return false;
+    }
+    char value[64];
+    bool ok = CFGetTypeID(uuid) == CFStringGetTypeID() &&
+        CFStringGetCString((CFStringRef)uuid, value, sizeof(value), kCFStringEncodingASCII) &&
+        value[0] != '\0';
+    CFRelease(uuid);
+    if (ok) {
+        size_t len = strlen(value);
+        zend_str_tolower(value, len);
+        PHP_SHA256Init(hash);
+        PHP_SHA256Update(hash, (unsigned char *)value, len);
+    }
+    return ok;
+}
+#else
+static bool xid_hash_file(const char *path, PHP_SHA256_CTX *hash)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        return false;
+    }
+    PHP_SHA256Init(hash);
+    unsigned char buf[1024];
+    size_t n;
+    bool any = false;
+    while ((n = fread(buf, 1, sizeof(buf), file)) != 0) {
+        PHP_SHA256Update(hash, buf, n);
+        any = true;
+    }
+    bool ok = any && !ferror(file);
+    fclose(file);
+    return ok;
+}
+
+static bool xid_host_hash(PHP_SHA256_CTX *hash)
+{
+    return xid_hash_file("/etc/machine-id", hash) ||
+        xid_hash_file("/sys/class/dmi/id/product_uuid", hash);
+}
+#endif
+
+static bool xid_machine(uint8_t machine[3])
+{
+    PHP_SHA256_CTX hash;
+    if (!xid_host_hash(&hash)) {
+        char hostname[256] = {0};
+        if (gethostname(hostname, sizeof(hostname) - 1) != 0 || !hostname[0]) {
+            return php_random_bytes_throw(machine, 3) == SUCCESS;
+        }
+        PHP_SHA256Init(&hash);
+        PHP_SHA256Update(&hash, (unsigned char *)hostname, strlen(hostname));
+    }
+    unsigned char digest[32];
+    PHP_SHA256Final(digest, &hash);
+    memcpy(machine, digest, 3);
+    return true;
+}
+
+static uint16_t xid_effective_pid(int pid)
+{
+#ifdef __linux__
+    FILE *file = fopen("/proc/self/cpuset", "rb");
+    if (!file) {
+        return (uint16_t)pid;
+    }
+    char buf[1024];
+    size_t n, len = 0;
+    uint32_t crc = php_crc32_bulk_init();
+    while ((n = fread(buf, 1, sizeof(buf), file)) != 0) {
+        crc = php_crc32_bulk_update(crc, buf, n);
+        len += n;
+    }
+    /* rs/xid includes trailing newlines and checks the original byte length. */
+    bool mix = len > 1 && !ferror(file);
+    fclose(file);
+    return (uint16_t)(mix ? (uint32_t)pid ^ php_crc32_bulk_end(crc) : (uint32_t)pid);
+#else
+    return (uint16_t)pid;
+#endif
+}
+
+static bool xid_initialize(int pid)
+{
+    /* Keep all I/O and fallible operations outside the publication section. */
+    uint8_t machine[3], seed[3];
+    if (!xid_machine(machine) || php_random_bytes_throw(seed, sizeof(seed)) != SUCCESS) {
+        return false;
+    }
+    uint16_t effective_pid = xid_effective_pid(pid);
+    if (xid_claim(&generator, pid)) {
+        xid_publish(&generator, pid, machine, effective_pid, xid_u24(seed));
+    }
+    return true;
+}
+
+static inline xid_object *xid_from_obj(zend_object *obj)
+{
+    return (xid_object *)((char *)obj - offsetof(xid_object, std));
+}
+
+static zend_object *xid_create(zend_class_entry *ce)
+{
+    xid_object *id = zend_object_alloc(sizeof(*id), ce);
+    zend_object_std_init(&id->std, ce);
+    /* Final internal class with no declared or dynamic properties. */
+    id->std.handlers = &xid_handlers;
+    return &id->std;
+}
+
+static inline void xid_return_id(zval *return_value, const uint8_t *raw)
+{
+    zend_object *obj = xid_create(xid_ce);
+    memcpy(xid_from_obj(obj)->raw, raw, XID_BYTES);
+    ZVAL_OBJ(return_value, obj);
+}
+
+static zend_object *xid_clone(zend_object *original)
+{
+    zend_object *copy = xid_create(xid_ce);
+    memcpy(xid_from_obj(copy)->raw, xid_from_obj(original)->raw, XID_BYTES);
+    zend_objects_clone_members(copy, original);
+    return copy;
+}
+
+static inline int xid_compare_raw(const uint8_t *a, const uint8_t *b)
+{
+    int cmp = memcmp(a, b, XID_BYTES);
+    return (cmp > 0) - (cmp < 0);
+}
+
+static int xid_compare(zval *a, zval *b)
+{
+    ZEND_COMPARE_OBJECTS_FALLBACK(a, b);
+    return xid_compare_raw(xid_from_obj(Z_OBJ_P(a))->raw, xid_from_obj(Z_OBJ_P(b))->raw);
+}
+
+static inline zend_string *xid_string(const uint8_t *raw)
+{
+    zend_string *s = zend_string_alloc(XID_CHARS, 0);
+    xid_encode(ZSTR_VAL(s), raw);
+    ZSTR_VAL(s)[XID_CHARS] = '\0';
+    return s;
+}
+
+PHP_METHOD(Xid_Id, __construct)
+{
+    zend_throw_error(NULL, "Use an Xid\\Id factory method");
+}
+
+static inline void xid_generate(INTERNAL_FUNCTION_PARAMETERS, bool text)
+{
+    zend_long seconds = 0;
+    bool now = true;
+    ZEND_PARSE_PARAMETERS_START(0, 1)
+        Z_PARAM_OPTIONAL
+        Z_PARAM_LONG_OR_NULL(seconds, now)
+    ZEND_PARSE_PARAMETERS_END();
+
+    int pid = xid_current_pid();
+    if (UNEXPECTED(xid_owner(&generator) != pid)
+            && !xid_initialize(pid)) {
+        RETURN_THROWS();
+    }
+    uint32_t timestamp = now ? (uint32_t)time(NULL) : (uint32_t)seconds;
+    if (text) {
+        uint8_t raw[XID_BYTES];
+        xid_next(&generator, timestamp, raw);
+        RETURN_STR(xid_string(raw));
+    }
+    zend_object *obj = xid_create(xid_ce);
+    xid_next(&generator, timestamp, xid_from_obj(obj)->raw);
+    ZVAL_OBJ(return_value, obj);
+}
+
+PHP_METHOD(Xid_Id, generate)
+{
+    xid_generate(INTERNAL_FUNCTION_PARAM_PASSTHRU, false);
+}
+
+PHP_METHOD(Xid_Id, generateString)
+{
+    xid_generate(INTERNAL_FUNCTION_PARAM_PASSTHRU, true);
+}
+
+static inline void xid_parse(zval *return_value, zend_string *text)
+{
+    uint8_t raw[XID_BYTES];
+    if (ZSTR_LEN(text) != XID_CHARS ||
+            !xid_decode(raw, (const uint8_t *)ZSTR_VAL(text), xid_table)) {
+        zend_value_error("Invalid XID: expected 20 lowercase base32hex characters ending in 0 or g");
+        RETURN_THROWS();
+    }
+    xid_return_id(return_value, raw);
+}
+
+/* All four parsers accept one string. Leave weak scalar coercion, error
+ * messages and exceptions from user-defined __toString() to Zend. */
+static inline bool xid_string_arg(zend_execute_data *execute_data, zend_string **value, bool nullable)
+{
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_STR_EX(*value, nullable, 0)
+    ZEND_PARSE_PARAMETERS_END_EX(return false);
+    return true;
+}
+
+PHP_METHOD(Xid_Id, fromString)
+{
+    zend_string *text;
+    if (!xid_string_arg(execute_data, &text, false)) {
+        return;
+    }
+    xid_parse(return_value, text);
+}
+
+PHP_METHOD(Xid_Id, fromNullableString)
+{
+    zend_string *text;
+    if (!xid_string_arg(execute_data, &text, true)) {
+        return;
+    }
+    if (!text) {
+        xid_return_id(return_value, xid_nil);
+        return;
+    }
+    xid_parse(return_value, text);
+}
+
+PHP_METHOD(Xid_Id, fromJson)
+{
+    zend_string *json;
+    if (!xid_string_arg(execute_data, &json, false)) {
+        return;
+    }
+
+    zval value;
+    if (php_json_decode_ex(&value, ZSTR_VAL(json), ZSTR_LEN(json),
+            PHP_JSON_THROW_ON_ERROR | PHP_JSON_OBJECT_AS_ARRAY, PHP_JSON_PARSER_DEFAULT_DEPTH) != SUCCESS) {
+        RETURN_THROWS();
+    }
+    if (Z_TYPE(value) == IS_NULL) {
+        xid_return_id(return_value, xid_nil);
+    } else if (Z_TYPE(value) == IS_STRING) {
+        xid_parse(return_value, Z_STR(value));
+    } else {
+        zend_value_error("Expected an XID string or null in JSON");
+    }
+    zval_ptr_dtor(&value);
+}
+
+PHP_METHOD(Xid_Id, fromBytes)
+{
+    zend_string *bytes;
+    if (!xid_string_arg(execute_data, &bytes, false)) {
+        return;
+    }
+    if (ZSTR_LEN(bytes) != XID_BYTES) {
+        zend_value_error("Invalid XID: expected exactly 12 bytes");
+        RETURN_THROWS();
+    }
+    xid_return_id(return_value, (const uint8_t *)ZSTR_VAL(bytes));
+}
+
+PHP_METHOD(Xid_Id, nil)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    xid_return_id(return_value, xid_nil);
+}
+
+#define XID_RAW() (xid_from_obj(Z_OBJ_P(ZEND_THIS))->raw)
+
+PHP_METHOD(Xid_Id, bytes)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_STRINGL((const char *)XID_RAW(), XID_BYTES);
+}
+
+PHP_METHOD(Xid_Id, __toString)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_STR(xid_string(XID_RAW()));
+}
+
+PHP_METHOD(Xid_Id, toNullableString)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    const uint8_t *raw = XID_RAW();
+    if (memcmp(raw, xid_nil, XID_BYTES) == 0) {
+        RETURN_NULL();
+    }
+    RETURN_STR(xid_string(raw));
+}
+
+PHP_METHOD(Xid_Id, timestamp)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_LONG(xid_u32(XID_RAW()));
+}
+
+PHP_METHOD(Xid_Id, toDateTime)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    uint32_t seconds = xid_u32(XID_RAW());
+    php_date_instantiate(php_date_get_immutable_ce(), return_value);
+#if PHP_VERSION_ID >= 80400
+    php_date_initialize_from_ts_long(Z_PHPDATE_P(return_value), seconds, 0);
+#else
+    char timestamp[12];
+    int len = snprintf(timestamp, sizeof(timestamp), "@%u", seconds);
+    php_date_initialize(Z_PHPDATE_P(return_value), timestamp, len, NULL, NULL, PHP_DATE_INIT_CTOR);
+#endif
+}
+
+PHP_METHOD(Xid_Id, machine)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_STRINGL((const char *)XID_RAW() + 4, 3);
+}
+
+PHP_METHOD(Xid_Id, pid)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    const uint8_t *raw = XID_RAW();
+    RETURN_LONG((raw[7] << 8) | raw[8]);
+}
+
+PHP_METHOD(Xid_Id, counter)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_LONG(xid_u24(XID_RAW() + 9));
+}
+
+PHP_METHOD(Xid_Id, isNil)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_BOOL(memcmp(XID_RAW(), xid_nil, XID_BYTES) == 0);
+}
+
+PHP_METHOD(Xid_Id, compare)
+{
+    /* Id is final. Check the exact class once, then skip the mixed-type
+     * operator fallback for the common sorting path. */
+    if (UNEXPECTED(ZEND_NUM_ARGS() != 1)) {
+        zend_wrong_parameters_count_error(1, 1);
+        return;
+    }
+    zval *other = ZEND_CALL_ARG(execute_data, 1);
+    if (UNEXPECTED(Z_TYPE_P(other) != IS_OBJECT || Z_OBJCE_P(other) != xid_ce)) {
+        zend_argument_type_error(1, "must be of type Xid\\Id, %s given", zend_zval_type_name(other));
+        return;
+    }
+    RETURN_LONG(xid_compare_raw(XID_RAW(), xid_from_obj(Z_OBJ_P(other))->raw));
+}
+
+ZEND_BEGIN_ARG_INFO_EX(arginfo_construct, 0, 0, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_generate, 0, 0, Xid\\Id, 0)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, unixSeconds, IS_LONG, 1, "null")
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_generate_string, 0, 0, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, unixSeconds, IS_LONG, 1, "null")
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_parse, 0, 1, Xid\\Id, 0)
+    ZEND_ARG_TYPE_INFO(0, text, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_nullable_parse, 0, 1, Xid\\Id, 0)
+    ZEND_ARG_TYPE_INFO(0, text, IS_STRING, 1)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_json, 0, 1, Xid\\Id, 0)
+    ZEND_ARG_TYPE_INFO(0, json, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_date, 0, 0, DateTimeImmutable, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_bytes, 0, 1, Xid\\Id, 0)
+    ZEND_ARG_TYPE_INFO(0, bytes, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_nil, 0, 0, Xid\\Id, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_string, 0, 0, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_nullable, 0, 0, IS_STRING, 1)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_int, 0, 0, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_bool, 0, 0, _IS_BOOL, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_compare, 0, 1, IS_LONG, 0)
+    ZEND_ARG_OBJ_INFO(0, other, Xid\\Id, 0)
+ZEND_END_ARG_INFO()
+
+static const zend_function_entry xid_methods[] = {
+    PHP_ME(Xid_Id, __construct, arginfo_construct, ZEND_ACC_PRIVATE)
+    PHP_ME(Xid_Id, generate, arginfo_generate, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, generateString, arginfo_generate_string, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, fromString, arginfo_parse, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, fromNullableString, arginfo_nullable_parse, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, fromJson, arginfo_json, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, fromBytes, arginfo_bytes, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, nil, arginfo_nil, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, bytes, arginfo_string, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, __toString, arginfo_string, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, toNullableString, arginfo_nullable, ZEND_ACC_PUBLIC)
+    PHP_MALIAS(Xid_Id, jsonSerialize, toNullableString, arginfo_nullable, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, timestamp, arginfo_int, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, toDateTime, arginfo_date, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, machine, arginfo_string, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, pid, arginfo_int, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, counter, arginfo_int, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, isNil, arginfo_bool, ZEND_ACC_PUBLIC)
+    PHP_MALIAS(Xid_Id, isZero, isNil, arginfo_bool, ZEND_ACC_PUBLIC)
+    PHP_ME(Xid_Id, compare, arginfo_compare, ZEND_ACC_PUBLIC)
+    PHP_FE_END
+};
+
+PHP_MINIT_FUNCTION(xid)
+{
+    zend_class_entry ce;
+#if defined(__linux__) && defined(MADV_WIPEONFORK)
+    xid_init_pid_cache();
+#endif
+    xid_init_table(xid_table);
+    INIT_NS_CLASS_ENTRY(ce, "Xid", "Id", xid_methods);
+    xid_ce = zend_register_internal_class(&ce);
+    xid_ce->ce_flags |= ZEND_ACC_FINAL | ZEND_ACC_NO_DYNAMIC_PROPERTIES | ZEND_ACC_NOT_SERIALIZABLE;
+    xid_ce->create_object = xid_create;
+    zend_class_implements(xid_ce, 1, php_json_serializable_ce);
+    memcpy(&xid_handlers, zend_get_std_object_handlers(), sizeof(xid_handlers));
+    xid_handlers.offset = offsetof(xid_object, std);
+    xid_handlers.clone_obj = xid_clone;
+    xid_handlers.compare = xid_compare;
+    return SUCCESS;
+}
+
+PHP_MSHUTDOWN_FUNCTION(xid)
+{
+#if defined(__linux__) && defined(MADV_WIPEONFORK)
+    if (xid_pid_cache) {
+        munmap(xid_pid_cache, sizeof(*xid_pid_cache));
+        xid_pid_cache = NULL;
+    }
+#endif
+    return SUCCESS;
+}
+
+PHP_MINFO_FUNCTION(xid)
+{
+    php_info_print_table_start();
+    php_info_print_table_row(2, "XID support", "enabled");
+    php_info_print_table_row(2, "Version", PHP_XID_VERSION);
+    php_info_print_table_end();
+}
+
+zend_module_entry xid_module_entry = {
+    STANDARD_MODULE_HEADER,
+    "xid", NULL, PHP_MINIT(xid), PHP_MSHUTDOWN(xid), NULL, NULL, PHP_MINFO(xid),
+    PHP_XID_VERSION, STANDARD_MODULE_PROPERTIES
+};
+
+#ifdef COMPILE_DL_XID
+ZEND_GET_MODULE(xid)
+#endif

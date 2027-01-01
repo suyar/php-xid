@@ -1,0 +1,6 @@
+ARG_ENABLE("xid", "XID support", "no");
+
+if (PHP_XID != "no") {
+    ADD_FLAG("LIBS_XID", "advapi32.lib ws2_32.lib");
+    EXTENSION("xid", "xid.c");
+}

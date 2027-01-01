@@ -1,0 +1,201 @@
+name: XID
+
+on: [push, pull_request, workflow_dispatch]
+
+concurrency:
+  group: xid-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  native:
+    name: C sanitizers and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: C11 atomics, sanitizers, fuzzing and memory stress
+        env:
+          XID_THREAD_IDS: '65536'
+          XID_FUZZ_CASES: '1000000'
+          XID_STRESS_IDS: '100000000'
+          XID_NATIVE_TIMEOUT: '300'
+        run: tests/native/run.sh reports/core
+      - run: tests/coverage/run.sh reports/extension
+      - name: Show full coverage counts
+        run: |
+          for f in reports/{core,extension}/coverage.json
+          do
+            echo "### $f" >> "$GITHUB_STEP_SUMMARY"
+            jq -r 'to_entries[] | "- \(.key) \(.value.covered)/\(.value.total) (\(.value.percent)%)"' "$f" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Check package, IDE signatures and PHP types
+        run: |
+          composer validate --strict
+          composer install --no-interaction --prefer-dist --no-progress
+          tests/static/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage
+          path: reports
+          if-no-files-found: error
+
+  php:
+    name: PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, FPM and PIE
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5', '8.6']
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: tests/reference/go.sum
+      - name: PHPT, Go interoperability and CLI benchmark
+        run: |
+          mkdir -p reports
+          XID_PHP_STRESS_IDS=20000000 tests/cli/run.sh "${{ matrix.php }}" 2>&1 | tee reports/cli.log
+          grep '^{' reports/cli.log > reports/cli.json
+      - name: Same-CPU comparison with Go rs/xid
+        run: |
+          bench/compare/run.sh "${{ matrix.php }}" > reports/compare.json
+          python3 bench/compare/summary.py reports/compare.json >> "$GITHUB_STEP_SUMMARY"
+      - name: FPM lifecycle and FastCGI benchmark
+        run: |
+          tests/fpm/run.sh "${{ matrix.php }}" 2>&1 | tee reports/fpm.log
+          grep '^{' reports/fpm.log > reports/fpm.json
+      - name: Install with PIE and verify automatic loading
+        run: tests/pie/run.sh "${{ matrix.php }}" 2>&1 | tee reports/pie.log
+      - name: Historical PHP and APCu comparisons
+        if: github.event_name == 'workflow_dispatch' && matrix.os == 'ubuntu-24.04'
+        run: |
+          tests/probe/run.sh "${{ matrix.php }}" --bench
+          tests/probe/run-apcu.sh "${{ matrix.php }}" --bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: php-${{ matrix.php }}-${{ matrix.os }}
+          path: reports
+          if-no-files-found: error
+
+  macos:
+    name: macOS ARM64 / PHP ${{ matrix.php }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5', '8.6']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: tests/reference/go.sum
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pdo_sqlite
+          coverage: none
+      - name: Build, PHPT, Go interoperability and benchmarks
+        run: |
+          tests/platform/run.sh "${{ matrix.php }}"
+          python3 bench/compare/summary.py reports/compare.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: php-${{ matrix.php }}-macos-arm64
+          path: reports
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 / PHP ${{ matrix.php }} ${{ matrix.ts }}
+    runs-on: ${{ matrix.php == '8.6' && 'windows-2025-vs2026' || 'windows-2022' }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5', '8.6']
+        ts: [nts, ts]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: tests/reference/go.sum
+      - uses: php/php-windows-builder/extension@33b3ccd6bfdf50bbd7b2e2f4cd3e9028511100d7
+        with:
+          php-version: ${{ matrix.php }}
+          ts: ${{ matrix.ts }}
+          arch: x64
+          args: --enable-xid
+          extension-ref: ${{ github.sha }}
+          run-tests: 'false'
+          build-directory: ${{ runner.temp }}/xid-build
+      - name: Load DLL, PHPT, Go interoperability and benchmarks
+        shell: pwsh
+        run: ./tests/windows/run.ps1 '${{ matrix.php }}' '${{ matrix.ts }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: php-${{ matrix.php }}-windows-x64-${{ matrix.ts }}
+          path: reports
+          if-no-files-found: error
+
+  swoole-matrix:
+    name: Read Swoole PHP requirements
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.versions.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: versions
+        run: |
+          matrix=$(python3 tests/swoole/matrix.py)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  swoole:
+    name: Swoole ${{ matrix.swoole }} / PHP ${{ matrix.php }} ${{ matrix.mode }}
+    needs: swoole-matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.swoole-matrix.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Worker, coroutine or thread validation and benchmark
+        run: |
+          mkdir -p reports
+          tests/swoole/run.sh "${{ matrix.php }}" "${{ matrix.swoole }}" "${{ matrix.mode }}" 2>&1 | tee reports/swoole.log
+          grep '^{' reports/swoole.log > reports/swoole.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: swoole-${{ matrix.swoole }}-php${{ matrix.php }}-${{ matrix.mode }}
+          path: reports
+          if-no-files-found: error

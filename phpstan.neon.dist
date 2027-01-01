@@ -1,0 +1,15 @@
+parameters:
+    level: 9
+    phpVersion: 80200
+    fileExtensions:
+        - inc
+    scanFiles:
+        - stubs/xid.stub.php
+        - tests/bench.inc
+    paths:
+        - tests/static
+        - tests/cli/assert.inc
+        - tests/cli/fork.php
+        - tests/fpm/worker.php
+        - tests/pie/check.php
+        - bench/cli.php
