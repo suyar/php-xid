@@ -75,6 +75,8 @@ static inline int xid_current_pid(void)
 #endif
 
 #ifdef PHP_WIN32
+# include "xid_windows.h"
+
 static bool xid_host_hash(PHP_SHA256_CTX *hash)
 {
     /* rs/xid reads the 64-bit registry view, preserving the GUID's case. */
@@ -158,7 +160,13 @@ static bool xid_machine(uint8_t machine[3], bool container)
     PHP_SHA256_CTX hash;
     bool have_host_id = xid_host_hash(&hash);
     char hostname[256] = {0};
-    if (container || !have_host_id) {
+    bool need_hostname = container || !have_host_id;
+#ifdef PHP_WIN32
+    if (container && have_host_id && xid_windows_container_name(hostname)) {
+        need_hostname = false;
+    }
+#endif
+    if (need_hostname) {
         if (gethostname(hostname, sizeof(hostname) - 1) != 0 || !hostname[0]) {
             return false;
         }
@@ -247,6 +255,12 @@ static XID_INLINE zend_object *xid_new(zend_class_entry *ce)
     zend_object_std_init(&id->std, ce);
 #if PHP_VERSION_ID < 80300
     id->std.handlers = &xid_handlers;
+#endif
+#if PHP_VERSION_ID < 80700
+    /* Id is final, with no __destruct and the standard dtor_obj. There
+     * is no user destructor to run. free_obj and weak cleanup still run. */
+    ZEND_ASSERT(!ce->destructor && id->std.handlers->dtor_obj == zend_get_std_object_handlers()->dtor_obj);
+    GC_ADD_FLAGS(&id->std, IS_OBJ_DESTRUCTOR_CALLED);
 #endif
     return &id->std;
 }
@@ -527,7 +541,7 @@ PHP_METHOD(Xid_Id, stringToBytes)
 }
 
 /* Packed input has no separators. All 12-byte values are valid IDs. */
-PHP_METHOD(Xid_Id, bytesToStrings)
+static zend_always_inline void xid_unpack_batch(zend_execute_data *execute_data, zval *return_value, bool objects)
 {
     zend_string *bytes;
     if (!xid_required_string(execute_data, &bytes)) {
@@ -547,12 +561,28 @@ PHP_METHOD(Xid_Id, bytesToStrings)
     zend_hash_real_init_packed(result);
     ZEND_HASH_FILL_PACKED(result) {
         for (uint32_t i = 0; i < count; ++i, raw += XID_BYTES) {
-            zend_string *text = xid_string(raw);
-            ZEND_HASH_FILL_SET_STR(text);
+            if (objects) {
+                zval item;
+                xid_return_id(&item, raw);
+                ZEND_HASH_FILL_SET(&item);
+            } else {
+                zend_string *text = xid_string(raw);
+                ZEND_HASH_FILL_SET_STR(text);
+            }
             ZEND_HASH_FILL_NEXT();
         }
     } ZEND_HASH_FILL_END();
     RETURN_ARR(result);
+}
+
+PHP_METHOD(Xid_Id, bytesToStrings)
+{
+    xid_unpack_batch(execute_data, return_value, false);
+}
+
+PHP_METHOD(Xid_Id, bytesToIds)
+{
+    xid_unpack_batch(execute_data, return_value, true);
 }
 
 PHP_METHOD(Xid_Id, stringsToBytes)
@@ -723,7 +753,7 @@ ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_decode_text, 0, 1, IS_STRING, 0)
     ZEND_ARG_TYPE_INFO(0, text, IS_STRING, 0)
 ZEND_END_ARG_INFO()
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_encode_batch, 0, 1, IS_ARRAY, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_packed_batch, 0, 1, IS_ARRAY, 0)
     ZEND_ARG_TYPE_INFO(0, bytes, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_decode_batch, 0, 1, IS_STRING, 0)
@@ -751,7 +781,8 @@ static const zend_function_entry xid_methods[] = {
     PHP_ME(Xid_Id, fromBytes, arginfo_bytes, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, bytesToString, arginfo_encode_bytes, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, stringToBytes, arginfo_decode_text, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
-    PHP_ME(Xid_Id, bytesToStrings, arginfo_encode_batch, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, bytesToIds, arginfo_packed_batch, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, bytesToStrings, arginfo_packed_batch, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, stringsToBytes, arginfo_decode_batch, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, nil, arginfo_nil, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, bytes, arginfo_string, ZEND_ACC_PUBLIC)

@@ -11,15 +11,18 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from bench.compare.summary import check_stats
+from bench.compare.summary import check_first_calls, check_stats
 from bench.resources.summary import change, check_pair, throughput
 
-VERSION, BASE, REF, GO = "0.4.1", "0.4.0", "0.3.0", "v1.6.0"
+VERSION, BASE, REF, GO = "0.4.2", "0.4.1", "0.4.0", "v1.6.0"
 PHP = ["8.2", "8.3", "8.4", "8.5", "8.6"]
 PLATFORMS = "debian-X64 debian-ARM64 alpine-x64 ubuntu-x64 macos-arm64 windows-x64-nts windows-x64-ts".split()
 OPS = ("generate generateString encode fromString fromStringVaried fromBytes fromBytesVaried "
-       "bytesToString stringToBytes bytesToStrings stringsToBytes").split()
+       "bytesToString stringToBytes bytesToStrings stringsToBytes bytesToIds").split()
+TEXT_BATCHES = ("bytesToStrings", "stringsToBytes")
 PAIRS = "php_over_baseline php_over_reference php_over_go container_over_php container_over_go".split()
+FIRST_PAIRS = ("php_over_baseline php_over_reference container_over_php "
+               "container_over_baseline_container baseline_container_over_baseline").split()
 PHPT = len(list((ROOT / "tests/cli").glob("*.phpt")))
 
 
@@ -46,8 +49,11 @@ def cli(folder, php, platform):
     check([d[k + "_xid"] for k in ("container", "baseline", "reference", "go")] == [VERSION, BASE, REF, GO], folder)
     check(not d["smoke"] and (d["groups"], d["rounds"], d["iterations"]) == (5, 50, 200000)
           and set(d["operations"]) == set(OPS), folder)
-    cold = d["first_call"]["generateString"]
-    check_stats(cold, ["php", "container", "baseline", "reference"], d["groups"])
+    check((d["batch_iterations"], d["batch_warmup"]) == (782, 40)
+          and d["conversion_modes"] == dict(php="batch", baseline="batch", reference="batch", go="scalar")
+          and d["bytes_to_ids_modes"] == dict(php="batch", baseline="scalar", reference="scalar", go="scalar"), folder)
+    check(d["first_call"]["baseline_container_xid"] == BASE, folder)
+    cold = check_first_calls(d)
     peak = d["memory"]["batch_peak"]
     check(peak["count"] == d["memory"]["count"] == 65536 and peak["chunk_size"] == d["batch_size"] == 256, folder)
     for op in OPS:
@@ -62,14 +68,23 @@ def cli(folder, php, platform):
         for key in ("median_ns", "mad_ns"):
             for w in workers:
                 result[f"{w}_{key}"] = row.get(w, {}).get(key, "")
-            for w in ("php", "container"):
+            for w in ("php", "container", "baseline", "baseline_container", "reference"):
                 result[f"{w}_first_{key}"] = cold[w][key] if op == "generateString" else ""
+        result["first_rounds"] = d["first_call"]["rounds"] if op == "generateString" else ""
+        for pair in FIRST_PAIRS:
+            for key in ("median_pct", "mad_pct"):
+                result[f"first_{pair}_{key}"] = cold["paired"][pair][key] if op == "generateString" else ""
         for pair in PAIRS:
             for key in ("median_pct", "mad_pct"):
                 result[f"{pair}_{key}"] = row["paired"].get(pair, {}).get(key, "")
         for key in ("whole_bytes", "chunked_bytes"):
-            result[key] = peak[op][key] if op in OPS[-2:] else ""
+            result[key] = peak[op][key] if op in TEXT_BATCHES else ""
             check(result[key] == "" or result[key] > 0, folder)
+        modes = d["conversion_modes"] if op in TEXT_BATCHES else {}
+        if op == "bytesToIds":
+            modes = d["bytes_to_ids_modes"]
+        for w in ("php", "baseline", "reference", "go"):
+            result[f"{w}_batch_mode"] = modes.get(w, "")
         yield result
 
 
@@ -177,6 +192,34 @@ def table(header, rows):
     return "\n".join("| " + " | ".join(map(str, row)) + " |" for row in [header, ["---"] * len(header), *rows])
 
 
+def cli_medians(rows, labels, group_by):
+    """Give each measured platform/PHP combination equal weight in each column."""
+    groups = {}
+    for row in rows:
+        groups.setdefault((group_by(row), row["operation"]), []).append(row)
+    timings, startup = [], []
+    for label in labels:
+        for op in OPS:
+            group = groups[label, op]
+
+            def mid(key):
+                return median(r[key] for r in group)
+
+            def paired(key):
+                return f'{mid(key+"_median_pct"):+.2f}% / {mid(key+"_mad_pct"):.2f}'
+
+            timings.append([label, op, f'{mid("php_median_ns"):.2f}', paired("php_over_baseline"), paired("php_over_reference"),
+                            f'{1+mid("php_over_go_median_pct")/100:.3f}×', paired("container_over_php") if op in OPS[:2] else "—"])
+            if op == "generateString":
+                startup.append([
+                    label, f'{mid("php_first_median_ns")/1000:.2f}', f'{mid("baseline_first_median_ns")/1000:.2f}',
+                    paired("first_php_over_baseline"),
+                    f'{mid("container_first_median_ns")/1000:.2f}', f'{mid("baseline_container_first_median_ns")/1000:.2f}',
+                    paired("first_container_over_baseline_container"),
+                ])
+    return timings, startup
+
+
 def report(zh, url, rows, services, threads, controls, cov):
     def tr(en, cn):
         return cn if zh else en
@@ -190,31 +233,42 @@ def report(zh, url, rows, services, threads, controls, cov):
                "container mode yielded zero duplicates in these tests. This does not guarantee uniqueness.",
                f"10 组多容器测试在固定秒内每种模式各检查 1800 万个 ID。默认模式下 {controls}/10 组复现同前缀碰撞，"
                f"{10-controls} 组无法得出结论。容器模式配合不同主机名在本次测试中未见重复，无法保证绝对唯一。"),
-            "## CLI", tr("Each row reports medians across five PHP versions. Changes show the median of 50 "
-                         "paired elapsed-time changes and unscaled MAD in percentage points. Lower is faster. "
-                         "Go batch conversions use scalar loops. [All versions](benchmarks.csv)",
-                         "每行取五个 PHP 版本的中位数。变化列给出 50 轮配对耗时变化中位数及未缩放的 MAD（百分点）。"
-                         "数值越低越快。Go 批量转换使用单条循环。[全部版本](benchmarks.csv)"),
-            tr(f"CSV files include {REF} timings and peak PHP heap for 65,536 IDs in one batch or chunks of 256.",
-               f"CSV 包含 {REF} 的耗时和 65,536 个 ID 一次转换及每 256 个分块转换的 PHP 增量峰值内存。"),
+            "## CLI", tr("Each platform row takes the median across five PHP versions. Each PHP row takes the median "
+                         "across seven platform configurations. Each job reports the median paired time change and "
+                         "unscaled MAD in percentage points. Negative changes mean less time. Steady-state results "
+                         "use 50 rounds. Go batch conversions use scalar loops. [All versions](benchmarks.csv)",
+                         "按平台汇总时取五个 PHP 版本的中位数，按 PHP 版本汇总时取七种平台配置的中位数。各任务报告配对耗时"
+                         "变化的中位数及未缩放的 MAD（百分点），负值表示耗时下降。稳态测试每项 50 轮。"
+                         "Go 批量转换使用单条循环。[全部版本](benchmarks.csv)"),
+            tr(f"`bytesToIds` reads 256 packed IDs per call. ext-xid {VERSION} returns a list of independent objects. "
+               f"Versions {BASE} and {REF} loop over `substr` and `Id::fromBytes`. Go calls `xid.FromBytes` on "
+               "12-byte views and allocates one contiguous `[]xid.ID` per batch. The time ratio includes PHP object "
+               "allocation and reference counting.",
+               f"`bytesToIds` 每批读取 256 个紧密排列的二进制 ID。扩展 {VERSION} 返回独立对象列表，{BASE} 和 {REF} "
+               "逐条调用 `substr` 与 `Id::fromBytes`。Go 在原缓冲区上逐条切出 12 字节，调用 `xid.FromBytes`，"
+               "每批分配一段连续的 `[]xid.ID`。耗时比包含 PHP 对象分配和引用计数的开销。"),
+            tr("CSV files include the extra PHP peak heap for text conversions of 65,536 IDs in one batch or chunks of 256.",
+               "CSV 包含文本转换 65,536 个 ID 一次完成及每 256 个分块完成的 PHP 增量峰值内存。"),
             " · ".join(f"[PHP {v}](php-{v}.csv)" for v in PHP)]
-    timings, startup = [], []
-    for platform in PLATFORMS:
-        for op in OPS:
-            group = [r for r in rows if r["platform"] == platform and r["operation"] == op]
-            def mid(key):
-                return median(r[key] for r in group)
-            def paired(key):
-                return f'{mid(key+"_median_pct"):+.2f}% / {mid(key+"_mad_pct"):.2f}'
-            timings.append([platform, op, f'{mid("php_median_ns"):.2f}', paired("php_over_baseline"),
-                            f'{1+mid("php_over_go_median_pct")/100:.3f}×', paired("container_over_php") if op in OPS[:2] else "—"])
-            if op == "generateString":
-                startup.append([platform, *(f'{mid(w+"_first_median_ns")/1000:.2f}' for w in ("php", "container"))])
+    platforms, cold_platforms = cli_medians(rows, PLATFORMS, lambda r: r["platform"])
+    versions, cold_versions = cli_medians(rows, PHP, lambda r: ".".join(r["php"].split(".")[:2]))
     host, operation = tr("Platform", "平台"), tr("Operation", "操作")
-    text.extend([table([host, operation, "ns/ID", f"Δ {BASE} / MAD", "PHP/Go", "Δ XID_CONTAINER_MODE=1 / MAD"], timings),
-                 tr("## First generateString() in five fresh processes, excluding startup (µs)",
-                    "## 五个新进程首次 generateString()，不含进程启动（µs）"),
-                 table([host, "XID_CONTAINER_MODE=0", "XID_CONTAINER_MODE=1"], startup),
+    timing_header = [operation, "ns/ID", f"Δ {BASE} / MAD", f"Δ {REF} / MAD", "PHP/Go", "Δ XID_CONTAINER_MODE=1 / MAD"]
+    default, container = tr("Default", "默认"), tr("Container", "容器")
+    cold_header = [f"{default} {VERSION}", f"{default} {BASE}", "Δ / MAD",
+                   f"{container} {VERSION}", f"{container} {BASE}", "Δ / MAD"]
+    text.extend([tr("### Steady state by PHP version", "### 按 PHP 版本汇总稳态耗时"),
+                 table(["PHP", *timing_header], versions),
+                 tr("### Steady state by platform", "### 按平台汇总稳态耗时"),
+                 table([host, *timing_header], platforms),
+                 tr("## First generateString() in a fresh process (µs)", "## 新进程首次 generateString()（µs）"),
+                 tr(f"Each mode compares {VERSION} with {BASE} in 20 paired rounds. Each observation uses a "
+                    "fresh process. The versions take turns running first. Timing includes lazy initialization "
+                    "and excludes PHP startup and extension loading.",
+                    f"每种模式单独比较 {VERSION} 与 {BASE}，共 20 轮配对测量。每次测量均使用新进程，两版本轮流先测。"
+                    "计入延迟初始化，排除启动 PHP 和加载扩展的时间。"),
+                 table(["PHP", *cold_header], cold_versions),
+                 table([host, *cold_header], cold_platforms),
                  "## FPM · Swoole HTTP", tr("Median ns/ID, default / container, and paired changes.",
                                           "每个 ID 的中位耗时（ns），默认 / 容器模式及配对变化。"),
                  table([host, "1 ID", "Δ / MAD", "1000 IDs", "Δ / MAD"], services),

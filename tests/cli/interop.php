@@ -30,6 +30,12 @@ foreach ($valid as $line) {
         && $id->pid() === unpack('n', $raw, 7)[1]
         && $id->counter() === unpack('N', "\0" . substr($raw, 9))[1], 'fields ' . $line);
 }
+$objects = Id::bytesToIds($packed);
+check(count($objects) === count($texts) && array_is_list($objects), 'Go object batch size');
+foreach ($objects as $i => $object) {
+    check((string)$object === $texts[$i], 'batch object vs Go text');
+}
+unset($objects, $object);
 check(Id::bytesToStrings($packed) === $texts, 'batch encoder vs 4096 Go texts');
 check(Id::stringsToBytes($texts) === $packed, 'batch decoder vs 4096 Go raw IDs');
 $cases = file("$dir/mutations", FILE_IGNORE_NEW_LINES);

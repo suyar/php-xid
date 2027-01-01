@@ -25,10 +25,10 @@ checkout_source() {
     fi
 }
 if [[ -z ${XID_BASELINE_DIR+x} ]]; then
-    XID_BASELINE_DIR=$(checkout_source "$work/baseline" 22dca68e69a049b5bd87007449b9f7ddfefe5b44)
+    XID_BASELINE_DIR=$(checkout_source "$work/baseline" 827507b5f950a0ebcbcc28568fdb4ed69bded1be)
 fi
 if [[ -z ${XID_REFERENCE_DIR+x} ]]; then
-    XID_REFERENCE_DIR=$(checkout_source "$work/reference" 95655289c7b3845ab0f28f71e1dc4dd0e519819f)
+    XID_REFERENCE_DIR=$(checkout_source "$work/reference" 22dca68e69a049b5bd87007449b9f7ddfefe5b44)
 fi
 export XID_BASELINE_DIR XID_REFERENCE_DIR
 base=${XID_REPORT_DIR:-reports/local}

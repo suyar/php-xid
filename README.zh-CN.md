@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.4.1**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
+若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.4.2**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -79,6 +79,7 @@ make install
 | `Id::bytesToString(string $bytes): string` | 将恰好 12 个原始字节编码为 20 个小写 Base32hex 字符 |
 | `Id::stringToBytes(string $text): string` | 按 `fromString()` 的规则校验文本，返回 12 字节二进制字符串，保留其中的 NUL 字节 |
 | `Id::bytesToStrings(string $bytes): array` | 每 12 字节编码为一个规范文本 ID，返回列表。输入长度须为 12 的整数倍 |
+| `Id::bytesToIds(string $bytes): array` | 将连续的 12 字节记录解析为独立的 `Id` 对象列表。输入长度须为 12 的整数倍 |
 | `Id::stringsToBytes(array $texts): string` | 将规范文本 ID 列表解码为连续的 12 字节记录，中间不加分隔符 |
 | `Id::nil(): Id`、`Id::fromNullableString(?string $text): Id` | 创建零值，或将数据库中的 `null` 还原成零值 |
 
@@ -99,7 +100,7 @@ PHP 8.2 和 8.3 的 `toDateTime()` 会调用日期解析器，清空之前的日
 
 ### 批量转换
 
-两个方法都保留输入顺序和重复值。空列表和空字符串可以互相转换。请根据 PHP 数组长度和内存限制选择每批处理的 ID 数量。
+三种方法都保留顺序和重复项。空二进制输入返回空列表，`stringsToBytes()` 接收空列表时返回空字符串。请根据 PHP 数组和内存限制选择每批记录数。
 
 ```php
 use Xid\Id;
@@ -108,9 +109,13 @@ $texts = ['9m4e2mr0ui3e8a215n4g', '00000000000000000000'];
 $packed = Id::stringsToBytes($texts);
 var_dump(strlen($packed));                        // int(24)
 var_dump(Id::bytesToStrings($packed) === $texts); // bool(true)
+$ids = Id::bytesToIds($packed);                  // 从 0.4.2 起提供
+var_dump($ids[1]->isNil());                       // bool(true)
 ```
 
 `stringsToBytes()` 要求数组的键是从 0 开始的连续整数。非列表数组或非法文本会触发 `ValueError`。即使在弱类型模式下，非字符串元素也会触发 `TypeError`。元素错误会标出从 0 开始的索引，调用失败时不会返回部分结果。
+
+单条记录使用 `fromBytes()`。多条记录可用 `bytesToIds()` 一次创建对象列表，省去在 PHP 中逐个调用 `substr()`。相同内容的记录也会生成各自独立的对象。长度非法时抛出 `ValueError`。如果只需要文本，`bytesToStrings()` 可以省去中间对象。
 
 处理大块二进制输入时，可每次转换 256 条并立即消费，避免同时保留所有结果数组。反向转换可用 `array_slice($texts, $offset, 256)` 分段读取。
 
@@ -162,7 +167,9 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 | 两项均未设置，或 `XID_CONTAINER_MODE` 为空或 `0` | 使用默认自动检测 |
 | 未指定编号且设置 `XID_CONTAINER_MODE=1` | 按顺序拼接 `"xid:container:v1\0"`、自动检测来源的 32 字节原始 SHA-256 摘要和系统主机名，再取 SHA-256 的前 3 字节 |
 
-容器模式每次尝试初始化时只有一个线程调用 `gethostname()`，成功后进程内所有线程共享结果。扩展不读取 `HOSTNAME` 环境变量或 HTTP 请求头。如果自动检测也回退到主机名，计算中的两处都使用该主机名。主机名为空或无法读取时，生成方法抛出 `Error`。开关只接受空字符串、`0` 或 `1`，其他值抛出 `ValueError`，修正后可重试。PID、计数器、二进制和文本格式、解析规则保持不变。Go 可以读取这些 ID，其默认生成器不做这一步主机名混合。
+容器模式每次尝试初始化时只有一个线程读取系统主机名，成功后进程内所有线程共享结果。扩展不读取 `HOSTNAME` 环境变量或 HTTP 请求头。如果自动检测也回退到主机名，计算中的两处都使用该主机名。主机名为空或无法读取时，生成方法抛出 `Error`。开关只接受空字符串、`0` 或 `1`，其他值抛出 `ValueError`，修正后可重试。PID、计数器、二进制和文本格式、解析规则保持不变。Go 可以读取这些 ID，其默认生成器不做这一步主机名混合。
+
+Windows 上，容器模式成功读取 MachineGuid 后，若系统[完整 DNS 名称](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getcomputernameexw)为仅含 ASCII 字母、数字和连字符的短名，扩展会直接使用该名称并保留大小写。带域后缀、设置了 `CLUSTER_NETWORK_NAME`、包含其他字符或读取失败时，仍走原有 [Winsock 查询](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-gethostname)。自定义 Winsock 提供程序可能返回不同名称。这类环境滚动更新前应对照新旧版本的 `$id->machine()`，或显式设置 `XID_MACHINE_ID`。默认模式的检测规则保持不变。
 
 使用已安装扩展的镜像时，可在 Docker Compose 中为服务启用容器模式。每个副本应有不同的系统主机名，避免给整个服务配置同一个固定的 `hostname`。
 
@@ -228,7 +235,7 @@ PIE 1.6.4 无法识别目标解释器的 `php-64bit` 平台包，因此该检查
 
 ### 性能
 
-[CLI 对照基准](bench/compare/main.php)在同一台机器上运行 **ext-xid 0.4.1**、**0.4.0**（`22dca68`）、**0.3.0**（`9565528`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 11 项操作。轮换输入的解析测试与四项格式转换测试共用 256 个预先生成的 ID。
+[CLI 对照基准](bench/compare/main.php)在同一台机器上运行 **ext-xid 0.4.2**、**0.4.1**（`827507b`）、**0.4.0**（`22dca68`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 12 项操作。轮换输入的解析测试与五项格式转换测试共用 256 个预先生成的 ID。
 
 | 操作 | PHP | Go |
 | --- | --- | --- |
@@ -243,16 +250,17 @@ PIE 1.6.4 无法识别目标解释器的 `php-64bit` 平台包，因此该检查
 | `stringToBytes` | `Id::stringToBytes()` | 调用 `xid.FromString()` 后执行 `Bytes()` |
 | `bytesToStrings` | `Id::bytesToStrings()` 编码连续的 3,072 字节 | 循环编码 256 条记录，返回 `[]string` |
 | `stringsToBytes` | `Id::stringsToBytes()` 解码 256 个字符串 | 循环解码并写入同一个 3,072 字节的缓冲区 |
+| `bytesToIds` | `Id::bytesToIds()` 解析连续的 3,072 字节 | 在同一输入上逐条切片并调用 `xid.FromBytes()`，写入新建的 256 项 `[]xid.ID` |
 
 解析基准包含返回 ID 的成本。Go 返回 `[12]byte` 数组值，编译器可以直接复制。PHP 每次调用都会创建一个独立的 `Xid\Id` 对象，由 Zend 管理引用计数。循环覆盖上一次结果时还会释放旧对象。PHP/Go 耗时比包含这部分生命周期差异。
 
-三个扩展版本均调用原生批量方法，Go 循环调用对应的 rs/xid 方法。
+三个扩展版本均使用原生方法进行批量文本转换。`bytesToIds` 在 0.4.1 和 0.4.0 中用 PHP 循环调用 `substr()` 和 `fromBytes()`，生成等价的对象列表。Go 使用切片连续存储 12 字节的值。各实现都在计时结束后逐条校验最后一批结果。
 
-CI 启动 5 组工作进程，每组新建 5 个进程。0.4.1 分别在默认模式和 `XID_CONTAINER_MODE=1` 的独立进程中测量两项生成操作，其他操作只测默认模式。正反轮换顺序，每组计时 10 轮，**合计 50 轮**。首次初始化与读取主机名在计时前完成。各项单条操作每组预热 1 万次，每轮测量 20 万次。批量操作每组预热 40 批，每轮测量 782 批，每批 256 个 ID，每轮共 200,192 个 ID。
+CI 启动 5 组工作进程，每组新建 5 个进程。0.4.2 分别在默认模式和 `XID_CONTAINER_MODE=1` 的独立进程中测量两项生成操作，其他操作只测默认模式。正反轮换顺序，每组计时 10 轮，**合计 50 轮**。首次初始化与读取主机名在计时前完成。各项单条操作每组预热 1 万次，每轮测量 20 万次。批量操作每组预热 40 批，每轮测量 782 批，每批 256 个 ID，每轮共 200,192 个 ID。
 
-`first_call.generateString` 单独测量 PHP 新进程中的首次生成，计入延迟初始化，排除启动解释器和加载扩展的时间。每种配置有 5 个样本。Go v1.6.0 在包加载时初始化，因此这里不直接比较 Go 的首次调用。
+`first_call.generateString` 独立测量延迟初始化，排除解释器启动和扩展加载时间。CI 每种配置使用 20 个新进程，0.4.2 与 0.4.1 均测默认和容器模式，逐轮交换版本顺序。0.4.0 只测默认模式。各进程生成的机器标识在计时后校验。Go v1.6.0 在包加载时初始化，因此这里不直接比较 Go 的首次调用。
 
-Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每秒处理的 ID 数量、PHP/Go 耗时比及当前版本相对 0.4.0 和 0.3.0 的耗时变化。负值表示每个 ID 耗时减少。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。 两项生成操作还会在 `compare.json` 中记录容器模式相对默认模式和 Go 的耗时比 `container_over_php`、`container_over_go`。
+Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每秒处理的 ID 数量、PHP/Go 耗时比及当前版本相对 0.4.1 和 0.4.0 的耗时变化。负值表示每个 ID 耗时减少。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。 两项生成操作还会在 `compare.json` 中记录容器模式相对默认模式和 Go 的耗时比 `container_over_php`、`container_over_go`。
 
 `paired` 先逐轮计算耗时变化，再取变化的中位数及中位绝对偏差（MAD，单位为百分点）。变化幅度相对 MAD 较小时，可能来自调度波动。各任务的 JSON 仍保留分别取中位数后计算的耗时比。
 
@@ -297,7 +305,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 报告默认保存在 `reports/local/<模式>-<版本>/`。可用 `XID_REPORT_DIR` 更改父目录。例如，上面的 Alpine 命令将 PHP 8.4 对照结果写入 `reports/check/alpine-8.4/compare.json`。
 
-脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.4.0 源码目录，用 `XID_REFERENCE_DIR` 指定 0.3.0 源码目录。
+脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.4.1 源码目录，用 `XID_REFERENCE_DIR` 指定 0.4.0 源码目录。
 
 第一条命令在 Docker 中快速验证 CLI 对照流程，测量两轮，内存测试每个进程保留 4,096 项数据。第二条命令单独运行完整的并行对照测试。
 

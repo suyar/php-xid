@@ -24,6 +24,7 @@ var lastID xid.ID
 var lastText string
 var lastBytes []byte
 var lastTexts []string
+var lastIDs []xid.ID
 var varied [batchSize]string
 var variedBytes [batchSize][]byte
 var packed [batchSize * 12]byte
@@ -112,6 +113,18 @@ func measure(op string, n int, sample string) {
 			}
 			lastBytes = out
 		}
+	case "bytesToIds":
+		for i := 0; i < n; i++ {
+			out := make([]xid.ID, batchSize)
+			for j := range out {
+				out[j], err = xid.FromBytes(packed[j*12 : (j+1)*12])
+				if err != nil {
+					panic(err)
+				}
+			}
+			// Make every result escape the loop, including the backing array.
+			lastIDs = out
+		}
 	default:
 		panic("unknown operation")
 	}
@@ -134,6 +147,16 @@ func measure(op string, n int, sample string) {
 			panic("invalid binary batch")
 		}
 		lastText = bytesToString(lastBytes[len(lastBytes)-12:])
+	case "bytesToIds":
+		if len(lastIDs) != batchSize {
+			panic("invalid ID batch size")
+		}
+		for j := range lastIDs {
+			if !slices.Equal(lastIDs[j][:], packed[j*12:(j+1)*12]) {
+				panic("invalid ID batch item")
+			}
+		}
+		lastText = lastIDs[batchSize-1].String()
 	default:
 		lastText = lastID.String()
 	}

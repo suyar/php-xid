@@ -20,6 +20,9 @@ done
 src="$root/tests/native"
 flags=(-std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -g -pthread -I"$root")
 san=(-O1 -fno-omit-frame-pointer -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all)
+cc "${flags[@]}" "${san[@]}" "$src/windows.c" -o windows
+timeout "$limit" ./windows | tee "$report/windows.log"
+
 cc "${flags[@]}" "${san[@]}" -DXID_THREAD_IDS="$thread_ids" "$src/core.c" -o sanitized
 timeout "$limit" ./sanitized | tee "$report/sanitizers.log"
 

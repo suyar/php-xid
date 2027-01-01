@@ -10,11 +10,13 @@ require_once __DIR__ . '/../../tests/bench.inc';
 const SAMPLE = '9m4e2mr0ui3e8a215n4g';
 const BATCH_SIZE = 256;
 const GENERATION = ['generate', 'generateString'];
+// The heap benchmark covers the two text conversions only.
 const BATCH_CONVERSIONS = ['bytesToStrings', 'stringsToBytes'];
+const BATCH_OPERATIONS = [...BATCH_CONVERSIONS, 'bytesToIds'];
 const CONVERSIONS = ['bytesToString', 'stringToBytes', ...BATCH_CONVERSIONS];
 const OPERATIONS = [
     ...GENERATION, 'encode', 'fromString', 'fromStringVaried', 'fromBytes', 'fromBytesVaried',
-    ...CONVERSIONS,
+    ...CONVERSIONS, 'bytesToIds',
 ];
 
 function conversionMode(): string
@@ -111,6 +113,21 @@ function measurePhp(string $op, int $n, array $varied, array $variedBytes, strin
                 }
             }
             break;
+        case 'bytesToIds':
+            if ($batch) {
+                for ($i = 0; $i < $n; ++$i) {
+                    $last = Id::bytesToIds($packed);
+                }
+            } else {
+                // Keep the same packed input and materialize every ID on old builds.
+                for ($i = 0; $i < $n; ++$i) {
+                    $last = [];
+                    for ($j = 0; $j < strlen($packed); $j += 12) {
+                        $last[] = Id::fromBytes(substr($packed, $j, 12));
+                    }
+                }
+            }
+            break;
         default:
             throw new InvalidArgumentException("Unknown operation $op");
     }
@@ -126,6 +143,16 @@ function measurePhp(string $op, int $n, array $varied, array $variedBytes, strin
             throw new RuntimeException('Invalid binary batch');
         }
         $last = Id::fromBytes(substr($last, -12));
+    } elseif ($op === 'bytesToIds') {
+        if (!array_is_list($last) || count($last) !== BATCH_SIZE) {
+            throw new RuntimeException('Invalid ID batch shape');
+        }
+        foreach ($last as $j => $value) {
+            if (!$value instanceof Id || $value->bytes() !== $variedBytes[$j]) {
+                throw new RuntimeException("Invalid ID at batch index $j");
+            }
+        }
+        $last = $last[BATCH_SIZE - 1];
     } elseif ($op === 'stringToBytes') {
         $last = Id::fromBytes($last);
     }
@@ -167,7 +194,12 @@ function summarizeWorkers(array $times, bool $firstCall = false): array
     }
     // Keep ratios of medians for existing consumers. Compare aligned rounds
     // separately to account for drift shared by workers in the same round.
-    foreach (['php' => ['baseline', 'reference', 'go'], 'container' => ['php', 'go']] as $name => $controls) {
+    $comparisons = [
+        'php' => ['baseline', 'reference', 'go'],
+        'container' => ['php', 'go', 'baseline_container'],
+        'baseline_container' => ['baseline'],
+    ];
+    foreach ($comparisons as $name => $controls) {
         foreach ($controls as $control) {
             if (isset($times[$name], $times[$control])) {
                 $key = $name . '_over_' . $control;
@@ -192,6 +224,54 @@ function workerOrders(array $names): array
     return $orders;
 }
 
+function measureFirstCalls(array $extensions, array $versions, bool $smoke): array
+{
+    require_once __DIR__ . '/../../tests/cli/identity.inc';
+    $machines = ['default' => bin2hex(xidExpectedMachine(false)), 'container' => bin2hex(xidExpectedMachine(true))];
+    $default = ['php'];
+    $container = ['container'];
+    if (isset($extensions['baseline'])) {
+        $default[] = 'baseline';
+        if (version_compare($versions['baseline'], '0.4.0', '>=')) {
+            $extensions['baseline_container'] = $extensions['baseline'];
+            $versions['baseline_container'] = $versions['baseline'];
+            $container[] = 'baseline_container';
+        }
+    }
+    $rounds = $smoke ? 2 : 20;
+    for ($round = 0; $round < $rounds; ++$round) {
+        // Keep versions adjacent within each mode and reverse every other
+        // round. Swap the mode blocks every two rounds to balance positions.
+        $order = $round % 4 >= 2 ? [...$container, ...$default] : [...$default, ...$container];
+        if ($round % 2) {
+            $order = array_reverse($order);
+        }
+        if (isset($extensions['reference'])) {
+            $order = $round % 4 >= 2 ? ['reference', ...$order] : [...$order, 'reference'];
+        }
+        $orders[] = $order;
+        foreach ($order as $name) {
+            $identity = str_ends_with($name, 'container') ? 'container' : 'default';
+            $worker = startWorker([
+                PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', 'extension=' . $extensions[$name],
+                __FILE__, '--first-call', $identity,
+            ]);
+            fclose($worker['input']);
+            [$version, $mode, $machine, $ns] = fscanf($worker['output'], '%s %s %s %d');
+            fclose($worker['output']);
+            if (proc_close($worker['process']) !== 0 || $version !== $versions[$name]
+                || $mode !== $identity || $machine !== $machines[$identity] || $ns <= 0) {
+                throw new RuntimeException("Invalid $name first call in round $round");
+            }
+            $samples[$name][] = $ns;
+        }
+    }
+    return [
+        'rounds' => $rounds, 'orders' => $orders, 'baseline_container_xid' => $versions['baseline_container'] ?? null,
+        'generateString' => summarizeWorkers($samples, true),
+    ];
+}
+
 if (!extension_loaded('xid')) {
     throw new RuntimeException('Missing xid extension');
 }
@@ -204,18 +284,24 @@ foreach (['XID_MACHINE_ID', 'XID_CONTAINER_MODE'] as $key) {
         throw new RuntimeException("Could not clear $key");
     }
 }
-// Time the first use in each fresh PHP process, before any other xid API.
-// PHP startup, extension loading and environment configuration are excluded.
-if ($argv[1] === '--worker') {
+if ($argv[1] === '--worker' || $argv[1] === '--first-call') {
     if ($argv[2] === 'container' && !putenv('XID_CONTAINER_MODE=1')) {
         throw new RuntimeException('Could not enable container mode');
     }
+    $identity = getenv('XID_CONTAINER_MODE', true) === '1' ? 'container' : 'default';
+}
+// Dedicated processes time only the first xid API call. Startup, extension
+// loading, environment setup, validation and pipe I/O are outside the timer.
+if ($argv[1] === '--first-call') {
     $start = hrtime(true);
     $first = Id::generateString();
     $firstNs = hrtime(true) - $start;
-    if ($firstNs <= 0 || (string)Id::fromString($first) !== $first) {
+    $id = Id::fromString($first);
+    if ($firstNs <= 0 || (string)$id !== $first) {
         throw new RuntimeException('Invalid first call');
     }
+    echo phpversion('xid'), ' ', $identity, ' ', bin2hex($id->machine()), ' ', $firstNs, PHP_EOL;
+    exit;
 }
 for ($i = 0; $i < BATCH_SIZE; ++$i) {
     $variedBytes[$i] = substr(hash('sha256', (string)$i, true), 0, 12);
@@ -226,8 +312,8 @@ $packed = implode('', $variedBytes);
 // All PHP builds run the same timed function in fresh CLI workers.
 if ($argv[1] === '--worker') {
     $mode = conversionMode();
-    $container = getenv('XID_CONTAINER_MODE', true) === '1';
-    echo phpversion('xid'), ' ', $mode, ' ', ($container ? 'container' : 'default'), ' ', $firstNs, PHP_EOL;
+    $idMode = method_exists(Id::class, 'bytesToIds') ? 'batch' : 'scalar';
+    echo phpversion('xid'), ' ', $mode, ' ', $identity, ' ', $idMode, PHP_EOL;
     fflush(STDOUT);
     while (($line = fgets(STDIN)) !== false) {
         [$op, $n] = sscanf($line, '%s %d');
@@ -237,7 +323,8 @@ if ($argv[1] === '--worker') {
         if (!is_string($op) || !is_int($n)) {
             throw new InvalidArgumentException('Expected an operation and iteration count');
         }
-        echo implode(' ', measurePhp($op, $n, $varied, $variedBytes, $packed, $mode === 'batch')), PHP_EOL;
+        $nativeBatch = ($op === 'bytesToIds' ? $idMode : $mode) === 'batch';
+        echo implode(' ', measurePhp($op, $n, $varied, $variedBytes, $packed, $nativeBatch)), PHP_EOL;
         fflush(STDOUT);
     }
     exit;
@@ -249,8 +336,8 @@ if ($argc < 6 || $argc > 8 || !in_array($argv[4], ['', '--smoke', '--full'], tru
 if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1]) {
     throw new RuntimeException('Unexpected PHP version');
 }
-if (version_compare(phpversion('xid'), '0.4.0', '<') || conversionMode() !== 'batch') {
-    throw new RuntimeException('The current xid build must support container mode and batch conversions');
+if (conversionMode() !== 'batch' || !method_exists(Id::class, 'bytesToIds')) {
+    throw new RuntimeException('The current xid build must support batch text and ID conversions');
 }
 $smoke = $argv[4] === '--smoke';
 $extensions = ['php' => $argv[5], 'container' => $argv[5]];
@@ -263,7 +350,7 @@ $warmup = $smoke ? 100 : 10000;
 $iterations = $smoke ? 1000 : 200000;
 $batchWarmup = (int)ceil($warmup / BATCH_SIZE);
 $batchIterations = (int)ceil($iterations / BATCH_SIZE);
-$modes = ['go' => 'scalar'];
+$modes = $idModes = ['go' => 'scalar'];
 $groups = $smoke ? 1 : 5;
 // Rotate both directions separately for the two sets of workers. Container
 // mode affects generation only, so the codec runs once per implementation.
@@ -287,16 +374,18 @@ for ($group = 0; $group < $groups; ++$group) {
             $workers[$lang] = startWorker([
                 PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$path", __FILE__, '--worker', $lang,
             ]);
-            [$version, $mode, $identity, $firstNs] = fscanf($workers[$lang]['output'], '%s %s %s %d');
-            if (!$version || $firstNs <= 0 || !in_array($mode, ['batch', 'scalar', 'unsupported'], true)
+            [$version, $mode, $identity, $idMode] = fscanf($workers[$lang]['output'], '%s %s %s %s');
+            if (!$version || !in_array($mode, ['batch', 'scalar', 'unsupported'], true)
+                || !in_array($idMode, ['batch', 'scalar'], true)
                 || ($identity !== ($lang === 'container' ? 'container' : 'default'))
-                || (in_array($lang, ['php', 'container'], true) && ($version !== phpversion('xid') || $mode !== 'batch'))) {
+                || (in_array($lang, ['php', 'container'], true)
+                    && ($version !== phpversion('xid') || $mode !== 'batch' || $idMode !== 'batch'))) {
                 throw new RuntimeException("Unexpected $lang extension version, mode or API");
             }
-            $firstCalls[$lang][] = $firstNs;
             $versions[$lang] = $version;
             if ($lang !== 'container') {
                 $modes[$lang] = $mode;
+                $idModes[$lang] = $idMode;
             }
         }
 
@@ -306,11 +395,11 @@ for ($group = 0; $group < $groups; ++$group) {
             foreach (OPERATIONS as $op) {
                 $orders = in_array($op, GENERATION, true) ? $generationOrders : $codecOrders;
                 $order = $orders[$index % count($orders)];
-                $batch = in_array($op, BATCH_CONVERSIONS, true);
+                $batch = in_array($op, BATCH_OPERATIONS, true);
                 $conversion = in_array($op, CONVERSIONS, true);
                 $n = $batch ? ($round ? $batchIterations : $batchWarmup) : ($round ? $iterations : $warmup);
                 $ids = $batch ? $n * BATCH_SIZE : $n;
-                $expected = $conversion || str_ends_with($op, 'Varied') ? $varied[($ids - 1) & 255] : SAMPLE;
+                $expected = $batch || $conversion || str_ends_with($op, 'Varied') ? $varied[($ids - 1) & 255] : SAMPLE;
                 foreach ($order as $lang) {
                     if ($conversion && $modes[$lang] === 'unsupported') {
                         continue;
@@ -369,8 +458,8 @@ echo json_encode([
     'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'cpu' => $argv[3] === '-' ? null : (int)$argv[3],
     'smoke' => $smoke, 'groups' => $groups, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
     'batch_size' => BATCH_SIZE, 'batch_warmup' => $batchWarmup, 'batch_iterations' => $batchIterations,
-    'conversion_modes' => $modes,
-    'first_call' => ['generateString' => summarizeWorkers($firstCalls, true)],
+    'conversion_modes' => $modes, 'bytes_to_ids_modes' => $idModes,
+    'first_call' => measureFirstCalls($extensions, $versions, $smoke),
     'memory' => measureMemory($argv[5], $argv[2], $smoke),
     'operations' => $results,
 ], JSON_THROW_ON_ERROR) . PHP_EOL;

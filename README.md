@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.4.1**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
+For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.4.2**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -79,6 +79,7 @@ After manual installation, add `extension=xid.so` once to the relevant PHP confi
 | `Id::bytesToString(string $bytes): string` | Encodes exactly 12 raw bytes as 20 canonical lowercase base32hex characters. |
 | `Id::stringToBytes(string $text): string` | Validates the same text as `fromString()` and returns a 12-byte binary string, preserving NUL bytes. |
 | `Id::bytesToStrings(string $bytes): array` | Encodes consecutive 12-byte records as a list of canonical strings. The input length must be a multiple of 12. |
+| `Id::bytesToIds(string $bytes): array` | Parses consecutive 12-byte records into a list of independent `Id` objects. The input length must be a multiple of 12. |
 | `Id::stringsToBytes(array $texts): string` | Decodes a list of canonical strings into consecutive 12-byte records without separators. |
 | `Id::nil(): Id`, `Id::fromNullableString(?string $text): Id` | Create the all-zero ID, or parse a nullable database value with `null` mapped to the all-zero ID. |
 
@@ -99,7 +100,7 @@ On PHP 8.2 and 8.3, `toDateTime()` uses the date parser and clears earlier date 
 
 ### Batch conversion
 
-Both methods preserve order and duplicates. An empty list maps to an empty string and vice versa. Choose a batch size that fits PHP's array and memory limits.
+All three methods preserve order and duplicates. Empty binary input produces an empty list. An empty list passed to `stringsToBytes()` produces an empty string. Choose a batch size that fits PHP's array and memory limits.
 
 ```php
 use Xid\Id;
@@ -108,9 +109,13 @@ $texts = ['9m4e2mr0ui3e8a215n4g', '00000000000000000000'];
 $packed = Id::stringsToBytes($texts);
 var_dump(strlen($packed));                        // int(24)
 var_dump(Id::bytesToStrings($packed) === $texts); // bool(true)
+$ids = Id::bytesToIds($packed);                  // Available since 0.4.2
+var_dump($ids[1]->isNil());                       // bool(true)
 ```
 
 `stringsToBytes()` requires consecutive integer keys starting at zero. An invalid list or malformed text throws `ValueError`. A non-string element throws `TypeError` even in weak typing mode. Element errors identify the zero-based index. The call returns no partial output.
+
+Use `fromBytes()` for one record. For many records, `bytesToIds()` creates the objects in one pass without PHP `substr()` calls for individual IDs. Equal records still have distinct object identities. Invalid lengths throw `ValueError`. If you only need text, `bytesToStrings()` avoids allocating the intermediate objects.
 
 For a large packed buffer, convert 256 records at a time and consume each result before reading the next block. Keeping all the output arrays would defeat the memory saving. For the reverse conversion, slice the input list with `array_slice($texts, $offset, 256)`.
 
@@ -162,7 +167,9 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 | Neither setting, or `XID_CONTAINER_MODE` empty or `0` | Default automatic discovery |
 | `XID_CONTAINER_MODE=1` with no explicit ID | First three bytes of SHA-256 over `"xid:container:v1\0"`, the full 32-byte automatic source digest and the system hostname, in that order |
 
-In container mode, one thread reads `gethostname()` per initialization attempt. Other threads share the successful result. It ignores the `HOSTNAME` environment variable and HTTP headers. When the hostname is also the fallback machine source, both positions use that hostname. If the system hostname is empty or unavailable, generation throws `Error`. A flag other than empty, `0` or `1` throws `ValueError`. Correct the environment and retry. The PID, counter, wire format and parsing are unchanged. Go can read these IDs, but its default generator does not apply this hostname mix.
+In container mode, one thread reads the system hostname per initialization attempt. Other threads share the successful result. The extension ignores the `HOSTNAME` environment variable and HTTP headers. When the hostname is also the fallback machine source, both positions use that hostname. If the system hostname is empty or unavailable, generation throws `Error`. A flag other than empty, `0` or `1` throws `ValueError`. Correct the environment and retry. The PID, counter, wire format and parsing are unchanged. Go can read these IDs, but its default generator does not apply this hostname mix.
+
+On Windows, container mode with an available MachineGuid reads the [DNS name](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-getcomputernameexw) directly for short, unqualified ASCII names containing letters, digits and hyphens. It preserves case. A domain suffix, `CLUSTER_NETWORK_NAME`, other characters or a failed lookup select the original [Winsock lookup](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-gethostname). A custom Winsock provider can report a different name. Compare `$id->machine()` across versions before a rolling update in such environments, or set `XID_MACHINE_ID` explicitly. Default mode keeps its original discovery rules.
 
 For example, with an image that already includes ext-xid, set the flag on a service in Docker Compose. Give each replica a distinct system hostname. Avoid a fixed `hostname` shared by every replica.
 
@@ -228,7 +235,7 @@ PIE 1.6.4 does not expose Composer’s `php-64bit` platform package for the targ
 
 ### Performance
 
-The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.1**, **0.4.0** (`22dca68`), **0.3.0** (`9565528`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 11 operations. The varied inputs and all four conversions share a sequence of 256 precomputed IDs.
+The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.2**, **0.4.1** (`827507b`), **0.4.0** (`22dca68`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 12 operations. The varied inputs and all five conversions share a sequence of 256 precomputed IDs.
 
 | Operation | PHP | Go |
 | --- | --- | --- |
@@ -243,16 +250,17 @@ The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.4.1**, **0.4.0** (
 | `stringToBytes` | `Id::stringToBytes()` | `xid.FromString()` followed by `Bytes()` |
 | `bytesToStrings` | `Id::bytesToStrings()` on 3,072 packed bytes | Loop over 256 records and return a `[]string` |
 | `stringsToBytes` | `Id::stringsToBytes()` on 256 strings | Decode each ID and copy it into one 3,072-byte buffer |
+| `bytesToIds` | `Id::bytesToIds()` on 3,072 packed bytes | Slice the same input and call `xid.FromBytes()` for each of 256 values in a new `[]xid.ID` |
 
 The parsing benchmarks include the cost of returning an ID. Go returns a `[12]byte` value that the compiler can copy directly. PHP creates a distinct, reference-counted `Xid\Id` object on each call and releases the previous result when the loop replaces it. The PHP/Go ratio includes this difference in object lifetime.
 
-All three PHP versions of the extension use native batch methods. Go loops over the corresponding rs/xid methods.
+All three extension versions use native methods for batch text conversions. For `bytesToIds`, versions 0.4.1 and 0.4.0 use a PHP loop with `substr()` and `fromBytes()` to build the same list of objects. Go stores its 12-byte values contiguously in a slice. Each implementation checks the entire final batch after timing.
 
-CI starts five groups of five fresh processes. Generation runs in two separate 0.4.1 workers, one with default discovery and one with `XID_CONTAINER_MODE=1`. Other operations use the default worker only. The comparison rotates the order in both directions for ten rounds per group, **50 measured rounds in total**. Initialization and hostname lookup happen before timing. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
+CI starts five groups of five fresh processes. Generation runs in two separate 0.4.2 workers, one with default discovery and one with `XID_CONTAINER_MODE=1`. Other operations use the default worker only. The comparison rotates the order in both directions for ten rounds per group, **50 measured rounds in total**. Initialization and hostname lookup happen before timing. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
 
-`first_call.generateString` separately measures the first generation in each fresh PHP worker, including lazy initialization and excluding process startup and extension loading. There are five samples per variant. Go v1.6.0 initializes during package loading, so the PHP first-call results have no direct Go counterpart.
+`first_call.generateString` measures lazy initialization separately, excluding interpreter startup and extension loading. CI uses 20 fresh processes per configuration. Both 0.4.2 and 0.4.1 run in default and container modes, alternating which version goes first. Version 0.4.0 runs in default mode. Each worker’s machine field is checked outside timing. Go v1.6.0 initializes at package load, so these PHP measurements have no direct Go counterpart.
 
-The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.4.0 and 0.3.0. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning. The two generation rows also include `container_over_php` and `container_over_go` in `compare.json`.
+The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.4.1 and 0.4.0. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning. The two generation rows also include `container_over_php` and `container_over_go` in `compare.json`.
 
 For comparisons, `paired` records the median of the changes calculated within each round and their median absolute deviation (MAD) in percentage points. A small change relative to the MAD can reflect scheduling noise. The original ratios of independent medians remain available in the individual JSON reports.
 
@@ -297,7 +305,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 Reports go to `reports/local/<mode>-<version>/` by default. `XID_REPORT_DIR` changes the parent directory. For example, the Alpine command above writes the PHP 8.4 comparison to `reports/check/alpine-8.4/compare.json`.
 
-The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.4.0 and `XID_REFERENCE_DIR` for 0.3.0.
+The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.4.1 and `XID_REFERENCE_DIR` for 0.4.0.
 
 For a quick Docker check, run the CLI comparison with two measured rounds and 4,096 retained items per process. The second command runs the full parallel comparison separately.
 

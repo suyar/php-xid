@@ -50,8 +50,10 @@ function New-XidComparisonDll {
     foreach ($file in 'config.w32', 'xid.c', 'php_xid.h', 'xid_core.h') {
         Copy-Item "$SourceDir/$file" -Destination $old
     }
-    if (Test-Path "$SourceDir/xid_machine.h") {
-        Copy-Item "$SourceDir/xid_machine.h" -Destination $old
+    foreach ($header in 'xid_machine.h', 'xid_windows.h') {
+        if (Test-Path "$SourceDir/$header") {
+            Copy-Item "$SourceDir/$header" -Destination $old
+        }
     }
     Copy-Item "$build/task.bat" -Destination $old
     $vs = Get-VsVersion -PhpVersion $Version
@@ -74,10 +76,10 @@ function New-XidComparisonDll {
 
 $compare = @()
 if ($env:XID_BASELINE_DIR) {
-    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.4.0'))
+    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.4.1'))
 }
 if ($env:XID_REFERENCE_DIR) {
-    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.3.0'))
+    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.4.0'))
 }
 python bench/compare/run.py $Version --extension $dll --php $php @compare > "$reports/compare.json"
 python bench/compare/summary.py "$reports/compare.json" >> $env:GITHUB_STEP_SUMMARY

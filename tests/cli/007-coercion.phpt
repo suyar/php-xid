@@ -27,12 +27,13 @@ $input = new class implements Stringable {
         return $this->bytes ?: throw new RuntimeException('conversion failed');
     }
 };
+check(Id::bytesToIds($input)[0]->bytes() === $input->bytes, 'batch Stringable');
 check(Id::fromBytes($input)->bytes() === $input->bytes, 'binary Stringable');
 check(Id::bytesToString($input) === (string)Id::fromBytes($input->bytes), 'binary Stringable to text');
 rejects(ValueError::class, fn () => Id::fromString($input));
 $input->bytes = '';
 $weak = WeakReference::create($input);
-foreach (['fromString', 'fromNullableString', 'fromBytes', 'stringToBytes', 'bytesToString'] as $method) {
+foreach (['fromString', 'fromNullableString', 'fromBytes', 'bytesToIds', 'stringToBytes', 'bytesToString'] as $method) {
     rejects(RuntimeException::class, fn () => Id::$method($input));
     rejects(TypeError::class, fn () => Id::$method(new stdClass()));
 }

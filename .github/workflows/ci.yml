@@ -77,17 +77,17 @@ jobs:
         with:
           persist-credentials: false
       - &baseline
+        name: Check out ext-xid 0.4.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 827507b5f950a0ebcbcc28568fdb4ed69bded1be
+          path: baseline
+          persist-credentials: false
+      - &reference
         name: Check out ext-xid 0.4.0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 22dca68e69a049b5bd87007449b9f7ddfefe5b44
-          path: baseline
-          persist-credentials: false
-      - &reference
-        name: Check out ext-xid 0.3.0
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 95655289c7b3845ab0f28f71e1dc4dd0e519819f
           path: reference
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

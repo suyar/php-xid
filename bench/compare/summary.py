@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Render one or more comparison JSON artifacts for the GitHub Actions summary."""
 import json
+import math
 import sys
 from pathlib import Path
 from statistics import median
@@ -10,36 +11,84 @@ def check_stats(row, workers, count):
     for worker in workers:
         values = row[worker]
         samples = values["samples_ns"]
-        if len(samples) != count or min(samples) <= 0:
+        if len(samples) != count or not all(math.isfinite(v) and v > 0 for v in samples):
             raise ValueError(f"Invalid {worker} samples")
         mid = median(samples)
         mad = median(abs(v - mid) for v in samples)
-        if abs(mid - values["median_ns"]) > 0.000501 or abs(mad - values["mad_ns"]) > 0.000501:
+        if not (abs(mid - values["median_ns"]) <= 0.000501 and abs(mad - values["mad_ns"]) <= 0.000501):
             raise ValueError(f"Inconsistent {worker} median or MAD")
     for key, pair in row["paired"].items():
         candidate, control = key.split("_over_")
         changes = [100 * (a / b - 1) for a, b in zip(row[candidate]["samples_ns"], row[control]["samples_ns"])]
         mid = median(changes)
         mad = median(abs(v - mid) for v in changes)
-        if (len(changes) != count or pair["pairs"] != count or abs(mid - pair["median_pct"]) > 0.0000501
-                or abs(mad - pair["mad_pct"]) > 0.0000501):
+        ratio = row[candidate]["median_ns"] / row[control]["median_ns"]
+        if not (len(changes) == pair["pairs"] == count and abs(mid - pair["median_pct"]) <= 0.0000501
+                and abs(mad - pair["mad_pct"]) <= 0.0000501 and abs(ratio - row[key]) <= 0.00000501):
             raise ValueError(f"Inconsistent paired results for {key}")
 
 
+def check_first_calls(report):
+    """Validate the independent cold rounds and recompute changes from aligned samples."""
+    first = report["first_call"]
+    cold = first["generateString"]
+    count = 2 if report["smoke"] else 20
+    if first["rounds"] != count or len(first["orders"]) != count:
+        raise ValueError("Unexpected first-call round count")
+    workers = {"php", "container"}
+    pairs = {"container_over_php"}
+    adjacent = []
+    if report.get("reference_xid"):
+        workers.add("reference")
+        pairs.add("php_over_reference")
+    if report.get("baseline_xid"):
+        workers.add("baseline")
+        pairs.add("php_over_baseline")
+        adjacent.append(("php", "baseline"))
+    if first["baseline_container_xid"] is not None:
+        if first["baseline_container_xid"] != report.get("baseline_xid"):
+            raise ValueError("The two baseline modes must use the same extension")
+        workers.add("baseline_container")
+        pairs.update(("container_over_baseline_container", "baseline_container_over_baseline"))
+        adjacent.append(("container", "baseline_container"))
+    if set(cold["paired"]) != pairs:
+        raise ValueError("Unexpected first-call comparisons")
+    for i, order in enumerate(first["orders"]):
+        if len(order) != len(workers) or set(order) != workers:
+            raise ValueError(f"Missing or repeated first-call worker in round {i}")
+        for current, previous in adjacent:
+            if order.index(previous) - order.index(current) != (1 if i % 2 == 0 else -1):
+                raise ValueError(f"Expected alternating adjacent versions for {current} in round {i}")
+    if sum(order.index("php") < order.index("container") for order in first["orders"]) != count // 2:
+        raise ValueError("Unbalanced mode order in first-call measurements")
+    check_stats(cold, workers, count)
+    return cold
+
+
 def render_pairs(report, comparisons):
-    cold = report["first_call"]["generateString"]
-    labels = {"php": "Default", "container": "Container"}
-    labels.update({name: report[name + "_xid"] for name in comparisons})
-    check_stats(cold, labels, report["groups"])
+    labels = {"php": report["xid"] + " default", "container": report["xid"] + " container"}
+    labels.update({name: report[name + "_xid"] + " default" for name in comparisons})
+    if "rounds" in report["first_call"]:
+        cold = check_first_calls(report)
+        if "baseline_container" in cold:
+            labels["baseline_container"] = report["baseline_xid"] + " container"
+    else:
+        cold = report["first_call"]["generateString"]
+        check_stats(cold, labels, report["groups"])
     print("\n**First PHP generateString() in each fresh process**\n")
-    print("| Worker | Samples | Median µs | MAD µs |")
-    print("| --- | ---: | ---: | ---: |")
+    print("| Worker | Samples | Median µs | MAD µs | Same mode vs baseline, change / MAD |")
+    print("| --- | ---: | ---: | ---: | ---: |")
     for name, label in labels.items():
         row = cold[name]
-        print(f'| {label} | {len(row["samples_ns"])} | {row["median_ns"]/1000:.2f} | {row["mad_ns"]/1000:.2f} |')
+        key = {"php": "php_over_baseline", "container": "container_over_baseline_container"}.get(name)
+        pair = cold["paired"].get(key)
+        change = f'{pair["median_pct"]:+.2f}% / {pair["mad_pct"]:.2f}' if pair else "—"
+        print(f'| {label} | {len(row["samples_ns"])} | {row["median_ns"]/1000:.2f} | {row["mad_ns"]/1000:.2f} | {change} |')
     print("\nIncludes lazy initialization. Excludes process startup and extension loading.")
+    if "baseline_container" in cold:
+        print(f'Current and baseline ({report["baseline_xid"]}) alternate first position within each mode.')
     print("\n**Paired changes in elapsed time**\n")
-    pairs = {"php_over_" + name: f'Default vs {labels[name]}' for name in comparisons}
+    pairs = {"php_over_" + name: f'Default vs {report[name + "_xid"]}' for name in comparisons}
     pairs.update(php_over_go="Default vs Go", container_over_php="Container vs default")
     print("| Operation | " + " | ".join(pairs.values()) + " |")
     print("| --- |" + " ---: |" * len(pairs))
@@ -82,7 +131,7 @@ def render(report):
         batches = report["batch_iterations"]
         print(f'Batch operations warm up with {report["batch_warmup"]:,} × {size:,} IDs per group and measure '
               f'{batches:,} × {size:,} IDs per round ({batches * size:,} IDs). '
-              'Input and output are packed bytes and a list of strings.\n')
+              'Text conversions use packed bytes and a list of strings.\n')
     headers = ["Operation", "PHP ns/ID"]
     for name in comparisons:
         version = report[name + "_xid"]
@@ -107,9 +156,20 @@ def render(report):
         print("A negative change means less time per ID.")
     if modes:
         scalar = ["Go"] + [f'ext-xid {report[name + "_xid"]}' for name in comparisons if modes[name] == "scalar"]
-        print("Batch results include scalar loops for " + " and ".join(scalar) + ".")
+        print("Batch text conversions use scalar loops for " + " and ".join(scalar) + ".")
         if "unsupported" in modes.values():
             print("A dash means the extension lacks the conversion API.")
+    if "bytesToIds" in report["operations"]:
+        id_modes = report["bytes_to_ids_modes"]
+        if (set(id_modes) != {"php", "go", *comparisons} or id_modes["php"] != "batch"
+                or id_modes["go"] != "scalar" or set(id_modes.values()) - {"batch", "scalar"}):
+            raise ValueError("Unexpected bytesToIds benchmark implementations")
+        scalar = [report[name + "_xid"] for name in comparisons if id_modes[name] == "scalar"]
+        print("\n`bytesToIds` materializes a PHP array of independent ID objects from the packed input.")
+        if scalar:
+            print("Each scalar PHP build (" + ", ".join(scalar) + ") loops over `substr` and `Id::fromBytes`.")
+        print("Go calls `xid.FromBytes` on 12-byte views and allocates one contiguous `[]xid.ID` per batch. "
+              "The time ratio includes the cost of PHP object allocation and reference counting.")
     if "container_xid" in report:
         if report["container_xid"] != report["xid"]:
             raise ValueError("Container mode must use the same extension as the default worker")
