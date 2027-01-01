@@ -49,6 +49,17 @@ jobs:
           path: reports
           if-no-files-found: error
 
+  sanitizers:
+    name: PHP debug, ASan and UBSan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise Zend object lifetimes and error paths
+        run: tests/sanitizers/run.sh
+
   php:
     name: Debian / PHP ${{ matrix.php }} / ${{ matrix.os }} / CLI, containers, FPM and PIE
     env:
@@ -66,17 +77,17 @@ jobs:
         with:
           persist-credentials: false
       - &baseline
+        name: Check out ext-xid 0.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 22dca68e69a049b5bd87007449b9f7ddfefe5b44
+          path: baseline
+          persist-credentials: false
+      - &reference
         name: Check out ext-xid 0.3.0
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 95655289c7b3845ab0f28f71e1dc4dd0e519819f
-          path: baseline
-          persist-credentials: false
-      - &reference
-        name: Check out ext-xid 0.2.3
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: c27b8e4420524aeed4811d3e01bcf598d923937a
           path: reference
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -93,6 +104,7 @@ jobs:
           tests/containers/run.sh "${{ matrix.php }}" > reports/containers.json
           {
             echo '### Three containers with a shared machine ID and distinct hostnames'
+            jq -r '"Default collision control is \(.control_status)."' reports/containers.json
             echo 'Each worker generates 6,000,000 IDs at one fixed Unix second.'
             echo
             echo '| Mode | Checked | Unique | Duplicates |'
@@ -108,6 +120,7 @@ jobs:
         run: |
           tests/fpm/run.sh "${{ matrix.php }}" 2>&1 | tee reports/fpm.log
           grep '^{' reports/fpm.log > reports/fpm.json
+          python3 bench/resources/summary.py reports/fpm.json >> "$GITHUB_STEP_SUMMARY"
       - name: Install with PIE and verify automatic loading
         run: tests/pie/run.sh "${{ matrix.php }}" 2>&1 | tee reports/pie.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -149,6 +162,7 @@ jobs:
         run: |
           if [[ "${{ matrix.platform }}" == alpine-x64 ]]; then
             XID_PHP_STRESS_IDS=20000000 tests/platform/alpine.sh "${{ matrix.php }}"
+            python3 bench/resources/summary.py reports/fpm.json >> "$GITHUB_STEP_SUMMARY"
           else
             tests/platform/run.sh "${{ matrix.php }}"
           fi
@@ -158,6 +172,7 @@ jobs:
         run: |
           tests/fpm/ubuntu.sh "${{ matrix.php }}" "$RUNNER_TEMP/xid.so" 2>&1 | tee reports/fpm.log
           grep '^{' reports/fpm.log > reports/fpm.json
+          python3 bench/resources/summary.py reports/fpm.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -238,26 +253,46 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: tests/reference/go.sum
-      - name: Worker, coroutine or thread validation and benchmark
+      - name: Verify one hostname read on concurrent first use and retry after failure
+        if: matrix.mode == 'zts'
+        run: tests/swoole/initialize.sh "${{ matrix.php }}" "${{ matrix.swoole }}"
+      - name: Worker, coroutine or thread validation and paired benchmark
         run: |
           mkdir -p reports
-          for mode in 0 1; do
-            name=swoole
-            if [[ $mode == 1 ]]; then name=swoole-container; fi
-            XID_CONTAINER_MODE="$mode" tests/swoole/run.sh "${{ matrix.php }}" "${{ matrix.swoole }}" "${{ matrix.mode }}" 2>&1 | tee "reports/$name.log"
-            grep '^{' "reports/$name.log" > "reports/$name.json"
-            jq -e ".container_mode == ($mode == 1)" "reports/$name.json"
-          done
-      - name: Check parallel samples and summarize throughput
-        if: matrix.mode == 'zts'
-        run: |
-          for name in swoole swoole-container; do
-            echo "## $name" >> "$GITHUB_STEP_SUMMARY"
-            python3 bench/resources/summary.py "reports/$name.json" >> "$GITHUB_STEP_SUMMARY"
-          done
+          tests/swoole/run.sh "${{ matrix.php }}" "${{ matrix.swoole }}" "${{ matrix.mode }}" --paired > reports/swoole-paired.json
+          jq -ce '.default | select(.container_mode == false)' reports/swoole-paired.json > reports/swoole.json
+          jq -ce '.container | select(.container_mode == true)' reports/swoole-paired.json > reports/swoole-container.json
+          python3 bench/resources/summary.py reports/swoole-paired.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: swoole-${{ matrix.swoole }}-php${{ matrix.php }}-${{ matrix.mode }}
+          path: reports
+          if-no-files-found: error
+
+  summary:
+    name: Verify benchmarks and package reports
+    needs: [native, sanitizers, php, platform, windows, swoole-matrix, swoole]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{coverage,php-8.*,swoole-*}'
+          path: artifacts
+      - name: Validate the complete matrix and generate English and Chinese reports
+        env:
+          SWOOLE_MATRIX: ${{ needs.swoole-matrix.outputs.matrix }}
+        run: |
+          echo "$SWOOLE_MATRIX" > artifacts/swoole-matrix.json
+          python3 tests/report.py artifacts reports
+          (cd reports && sha256sum -c SHA256SUMS)
+          cat reports/README.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xid-results
           path: reports
           if-no-files-found: error

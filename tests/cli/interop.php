@@ -55,3 +55,40 @@ for ($i = 0; $i < 4096; ++$i) {
     fprintf($out, "%s %s\n", bin2hex($id->bytes()), (string)$id);
 }
 fclose($out);
+
+// A fixed second makes the format's capacity observable on any CPU. Generate
+// a full period, mixing object and string calls without retaining all IDs.
+$period = 1 << 24;
+$seconds = 1700000000;
+$php = [(string)Id::generate($seconds), Id::generateString($seconds)];
+for ($i = 2; $i < $period - 1; ++$i) {
+    Id::generateString($seconds);
+}
+$php[] = (string)Id::generate($seconds);
+$php[] = Id::generateString($seconds);
+$php[] = (string)Id::generate($seconds + 1);
+
+$process = proc_open([$argv[3], 'wrap'], [1 => ['pipe', 'w']], $pipes);
+check(is_resource($process), 'start Go wrap test');
+$go = [];
+while (($line = fgets($pipes[1])) !== false) {
+    $go[] = rtrim($line, "\r\n");
+}
+fclose($pipes[1]);
+check(proc_close($process) === 0 && count($go) === 5, 'Go wrap checkpoints');
+
+// PIDs and random seeds differ, so compare the exact sequence relative to
+// each process's first ID. An extra second distinguishes equal counters.
+foreach (['PHP' => $php, 'Go' => $go] as $runtime => $texts) {
+    $first = Id::fromString($texts[0]);
+    $identity = substr($first->bytes(), 4, 5);
+    foreach ([0, 1, $period - 1, $period, $period + 1] as $index => $offset) {
+        $timestamp = $seconds + (int)($offset > $period);
+        $counter = substr(pack('N', $first->counter() + $offset), 1);
+        check(Id::fromString($texts[$index])->bytes() === pack('N', $timestamp) . $identity . $counter,
+            "$runtime counter at offset $offset");
+    }
+    check($texts[0] === $texts[3], "$runtime repeats after 2^24 increments at one second");
+    check($texts[1] !== $texts[4], "$runtime differentiates equal counters across seconds");
+}
+echo "PHP and Go agree on the 24-bit counter period and cross-second IDs\n";

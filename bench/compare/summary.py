@@ -3,6 +3,62 @@
 import json
 import sys
 from pathlib import Path
+from statistics import median
+
+
+def check_stats(row, workers, count):
+    for worker in workers:
+        values = row[worker]
+        samples = values["samples_ns"]
+        if len(samples) != count or min(samples) <= 0:
+            raise ValueError(f"Invalid {worker} samples")
+        mid = median(samples)
+        mad = median(abs(v - mid) for v in samples)
+        if abs(mid - values["median_ns"]) > 0.000501 or abs(mad - values["mad_ns"]) > 0.000501:
+            raise ValueError(f"Inconsistent {worker} median or MAD")
+    for key, pair in row["paired"].items():
+        candidate, control = key.split("_over_")
+        changes = [100 * (a / b - 1) for a, b in zip(row[candidate]["samples_ns"], row[control]["samples_ns"])]
+        mid = median(changes)
+        mad = median(abs(v - mid) for v in changes)
+        if (len(changes) != count or pair["pairs"] != count or abs(mid - pair["median_pct"]) > 0.0000501
+                or abs(mad - pair["mad_pct"]) > 0.0000501):
+            raise ValueError(f"Inconsistent paired results for {key}")
+
+
+def render_pairs(report, comparisons):
+    cold = report["first_call"]["generateString"]
+    labels = {"php": "Default", "container": "Container"}
+    labels.update({name: report[name + "_xid"] for name in comparisons})
+    check_stats(cold, labels, report["groups"])
+    print("\n**First PHP generateString() in each fresh process**\n")
+    print("| Worker | Samples | Median µs | MAD µs |")
+    print("| --- | ---: | ---: | ---: |")
+    for name, label in labels.items():
+        row = cold[name]
+        print(f'| {label} | {len(row["samples_ns"])} | {row["median_ns"]/1000:.2f} | {row["mad_ns"]/1000:.2f} |')
+    print("\nIncludes lazy initialization. Excludes process startup and extension loading.")
+    print("\n**Paired changes in elapsed time**\n")
+    pairs = {"php_over_" + name: f'Default vs {labels[name]}' for name in comparisons}
+    pairs.update(php_over_go="Default vs Go", container_over_php="Container vs default")
+    print("| Operation | " + " | ".join(pairs.values()) + " |")
+    print("| --- |" + " ---: |" * len(pairs))
+    for op, row in [("First generateString", cold), *report["operations"].items()]:
+        if row is not cold:
+            workers = ["php", "go"] + [name for name in comparisons if name in row]
+            if op in ("generate", "generateString"):
+                workers.append("container")
+            check_stats(row, workers, report["rounds"])
+        cells = [op]
+        for key in pairs:
+            if all(name in row for name in key.split("_over_")):
+                pair = row["paired"][key]
+                cells.append(f'{pair["median_pct"]:+.2f}% / {pair["mad_pct"]:.2f}')
+            else:
+                cells.append("—")
+        print("| " + " | ".join(cells) + " |")
+    print("\nEntries give the median within-round change and its unscaled median absolute deviation (MAD) "
+          "in percentage points. Above, ratios use separate medians. Negative changes mean less time.")
 
 
 def render(report):
@@ -73,7 +129,9 @@ def render(report):
             print(f'| {op} | {default:.2f} | {ns:.2f} | {result["container_over_php"] - 1:+.2%} | '
                   f'{go:.2f} | {result["container_over_go"]:.2f}× | {container["ops_per_second"]:,} |')
         print("\nBoth PHP modes use separate workers with XID_MACHINE_ID unset. "
-              "Machine ID initialization completes before timing begins.")
+              "Machine ID initialization completes before steady-state timing begins.")
+    if "first_call" in report:
+        render_pairs(report, comparisons)
     if "memory" in report:
         memory = report["memory"]
         print(f'\n**Retained heap per item** for {memory["count"]:,} items including the container.\n')
@@ -84,6 +142,19 @@ def render(report):
             print(f'| {label} | {values["php"]["bytes_per_item"]:.2f} | {values["go"]["bytes_per_item"]:.2f} |')
         print("\nEach representation runs in a fresh process. Deltas use PHP `memory_get_usage(false)` "
               "and Go `HeapAlloc` after GC. Process RSS is outside this measurement.")
+        if "batch_peak" in memory:
+            peak = memory["batch_peak"]
+            if peak["count"] != memory["count"] or peak["chunk_size"] != report["batch_size"]:
+                raise ValueError("Unexpected batch peak workload")
+            print(f'\n**Incremental PHP peak heap for {peak["count"]:,} IDs**\n')
+            print(f'| Operation | One batch, bytes | Chunks of {peak["chunk_size"]}, bytes |')
+            print("| --- | ---: | ---: |")
+            for op in ("bytesToStrings", "stringsToBytes"):
+                row = peak[op]
+                if min(row["whole_bytes"], row["chunked_bytes"]) <= 0:
+                    raise ValueError("Missing batch heap measurement")
+                print(f'| {op} | {row["whole_bytes"]:,} | {row["chunked_bytes"]:,} |')
+            print("\nExcludes prepared inputs and reference data. Includes slicing. Each output is consumed immediately.")
     print()
 
 

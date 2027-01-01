@@ -21,7 +21,9 @@ $error = json_last_error();
 foreach (['', 'nul', 'null x', '"unterminated', '"a' . chr(255) . '"'] as $invalid) {
     rejects(JsonException::class, fn () => Id::fromJson($invalid));
 }
-foreach (['true', '0', '[]', '{"id":1}', '""', '"9m4e2mr0ui3e8a215n4v"'] as $json) {
+// rs/xid #125: stripping the outer bytes would turn both into valid IDs.
+foreach (['true', '0', '[]', '{"id":1}', '""', '"9m4e2mr0ui3e8a215n4v"',
+          '1111111111111111111101', '[11111111111111111110]'] as $json) {
     rejects(ValueError::class, fn () => Id::fromJson($json));
 }
 rejects(TypeError::class, fn () => Id::fromJson(null));

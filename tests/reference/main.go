@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/rs/xid"
 )
@@ -71,6 +72,20 @@ func verifyPHP() {
 	fmt.Println("Go verified 4096 IDs from PHP")
 }
 
+// Use real calls and a random starting counter. Emit only the five checkpoints
+// at offsets 0, 1, 2^24-1, 2^24 and 2^24+1 to keep memory and output bounded.
+func counterWrap() {
+	const period = 1 << 24
+	second := time.Unix(1700000000, 0)
+	for i := 0; i <= period; i++ {
+		id := xid.NewWithTime(second)
+		if i < 2 || i >= period-1 {
+			fmt.Println(id.String())
+		}
+	}
+	fmt.Println(xid.NewWithTime(second.Add(time.Second)).String())
+}
+
 func main() {
 	switch {
 	case len(os.Args) == 1:
@@ -79,6 +94,8 @@ func main() {
 		mutations()
 	case os.Args[1] == "verify":
 		verifyPHP()
+	case os.Args[1] == "wrap":
+		counterWrap()
 	case os.Args[1] == "identity":
 		// Separate processes have different PIDs. Compare only the cpuset
 		// contribution after removing the low 16 bits of our own PID.

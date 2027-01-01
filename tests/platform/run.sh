@@ -52,6 +52,18 @@ ext="$work/current/modules/xid.so"
 php -n -d extension="$ext" --ri xid
 php -n -d extension="$ext" tests/cli/interop.php "$work" "$version" "$work/oracle"
 "$work/oracle" verify < "$work/php-ids"
+if [[ $(uname) == Darwin ]]; then
+    # With ioreg outside PATH, Go v1.6.0 falls back to the hostname.
+    # The extension reads IOKit directly and should retain its machine ID.
+    php_bin=$(command -v php)
+    probe='echo bin2hex(Xid\Id::generate()->machine());'
+    normal=$("$php_bin" -n -d extension="$ext" -r "$probe")
+    restricted=$(PATH=/nonexistent "$php_bin" -n -d extension="$ext" -r "$probe")
+    hostname_hash=$("$php_bin" -n -r 'echo substr(hash("sha256", gethostname()), 0, 6);')
+    fallback=$(PATH=/nonexistent "$work/oracle" identity)
+    [[ $normal == "$restricted" && ${fallback%% *} == "$hostname_hash" ]]
+    echo "PASS restricted PATH, PHP retains the machine ID and Go uses the hostname"
+fi
 php -n -d extension="$ext" bench/cli.php | tee "$report/cli.json"
 if [[ $(uname) == Linux && -n ${RUNNER_TEMP:-} ]]; then
     cp "$ext" "$RUNNER_TEMP/xid.so"

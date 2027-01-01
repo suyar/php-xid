@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Xid\Id;
 
 require_once __DIR__ . '/../resources/memory.php';
+require_once __DIR__ . '/../../tests/bench.inc';
 
 const SAMPLE = '9m4e2mr0ui3e8a215n4g';
 const BATCH_SIZE = 256;
@@ -152,17 +153,30 @@ function measureWorker(array $worker, string $op, int $n): array
     return [(int)$fields[1], (int)$fields[2], $fields[3]];
 }
 
-function summarize(array $times): array
+function summarizeWorkers(array $times, bool $firstCall = false): array
 {
-    $sorted = $times;
-    sort($sorted);
-    $mid = intdiv(count($sorted), 2);
-    $median = ($sorted[$mid - 1] + $sorted[$mid]) / 2;
-    return [
-        'median_ns' => round($median, 3),
-        'ops_per_second' => round(1e9 / $median),
-        'samples_ns' => $times,
-    ];
+    foreach ($times as $lang => $samples) {
+        $median = xidMedian($samples);
+        $row[$lang] = [
+            'median_ns' => round($median, 3), 'mad_ns' => round(xidMad($samples, $median), 3),
+            'samples_ns' => $samples,
+        ];
+        if (!$firstCall) {
+            $row[$lang]['ops_per_second'] = round(1e9 / $median);
+        }
+    }
+    // Keep ratios of medians for existing consumers. Compare aligned rounds
+    // separately to account for drift shared by workers in the same round.
+    foreach (['php' => ['baseline', 'reference', 'go'], 'container' => ['php', 'go']] as $name => $controls) {
+        foreach ($controls as $control) {
+            if (isset($times[$name], $times[$control])) {
+                $key = $name . '_over_' . $control;
+                $row[$key] = round($row[$name]['median_ns'] / $row[$control]['median_ns'], 5);
+                $row['paired'][$key] = xidPairedChange($times[$name], $times[$control]);
+            }
+        }
+    }
+    return $row;
 }
 
 function workerOrders(array $names): array
@@ -190,6 +204,19 @@ foreach (['XID_MACHINE_ID', 'XID_CONTAINER_MODE'] as $key) {
         throw new RuntimeException("Could not clear $key");
     }
 }
+// Time the first use in each fresh PHP process, before any other xid API.
+// PHP startup, extension loading and environment configuration are excluded.
+if ($argv[1] === '--worker') {
+    if ($argv[2] === 'container' && !putenv('XID_CONTAINER_MODE=1')) {
+        throw new RuntimeException('Could not enable container mode');
+    }
+    $start = hrtime(true);
+    $first = Id::generateString();
+    $firstNs = hrtime(true) - $start;
+    if ($firstNs <= 0 || (string)Id::fromString($first) !== $first) {
+        throw new RuntimeException('Invalid first call');
+    }
+}
 for ($i = 0; $i < BATCH_SIZE; ++$i) {
     $variedBytes[$i] = substr(hash('sha256', (string)$i, true), 0, 12);
     $varied[$i] = (string)Id::fromBytes($variedBytes[$i]);
@@ -198,12 +225,9 @@ $packed = implode('', $variedBytes);
 
 // All PHP builds run the same timed function in fresh CLI workers.
 if ($argv[1] === '--worker') {
-    if ($argv[2] === 'container' && !putenv('XID_CONTAINER_MODE=1')) {
-        throw new RuntimeException('Could not enable container mode');
-    }
     $mode = conversionMode();
     $container = getenv('XID_CONTAINER_MODE', true) === '1';
-    echo phpversion('xid'), ' ', $mode, ' ', ($container ? 'container' : 'default'), PHP_EOL;
+    echo phpversion('xid'), ' ', $mode, ' ', ($container ? 'container' : 'default'), ' ', $firstNs, PHP_EOL;
     fflush(STDOUT);
     while (($line = fgets(STDIN)) !== false) {
         [$op, $n] = sscanf($line, '%s %d');
@@ -263,12 +287,13 @@ for ($group = 0; $group < $groups; ++$group) {
             $workers[$lang] = startWorker([
                 PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$path", __FILE__, '--worker', $lang,
             ]);
-            [$version, $mode, $identity] = fscanf($workers[$lang]['output'], '%s %s %s');
-            if (!$version || !in_array($mode, ['batch', 'scalar', 'unsupported'], true)
+            [$version, $mode, $identity, $firstNs] = fscanf($workers[$lang]['output'], '%s %s %s %d');
+            if (!$version || $firstNs <= 0 || !in_array($mode, ['batch', 'scalar', 'unsupported'], true)
                 || ($identity !== ($lang === 'container' ? 'container' : 'default'))
                 || (in_array($lang, ['php', 'container'], true) && ($version !== phpversion('xid') || $mode !== 'batch'))) {
                 throw new RuntimeException("Unexpected $lang extension version, mode or API");
             }
+            $firstCalls[$lang][] = $firstNs;
             $versions[$lang] = $version;
             if ($lang !== 'container') {
                 $modes[$lang] = $mode;
@@ -332,21 +357,10 @@ foreach (OPERATIONS as $op) {
             throw new RuntimeException("Unexpected number of $lang $op samples");
         }
     }
-    $row = array_map('summarize', $times);
-    foreach ($modes as $lang => $_) {
-        if ($lang !== 'php' && isset($times[$lang])) {
-            $row["php_over_$lang"] = round($row['php']['median_ns'] / $row[$lang]['median_ns'], 5);
-        }
+    if (in_array($op, GENERATION, true) && count($times['container'] ?? []) !== $rounds) {
+        throw new RuntimeException("Unexpected number of container $op samples");
     }
-    if (in_array($op, GENERATION, true)) {
-        if (count($times['container'] ?? []) !== $rounds) {
-            throw new RuntimeException("Unexpected number of container $op samples");
-        }
-        foreach (['php', 'go'] as $lang) {
-            $row["container_over_$lang"] = round($row['container']['median_ns'] / $row[$lang]['median_ns'], 5);
-        }
-    }
-    $results[$op] = $row;
+    $results[$op] = summarizeWorkers($times);
 }
 echo json_encode([
     'php' => PHP_VERSION, 'zts' => (bool)PHP_ZTS, 'xid' => phpversion('xid'), 'container_xid' => $versions['container'],
@@ -356,6 +370,7 @@ echo json_encode([
     'smoke' => $smoke, 'groups' => $groups, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
     'batch_size' => BATCH_SIZE, 'batch_warmup' => $batchWarmup, 'batch_iterations' => $batchIterations,
     'conversion_modes' => $modes,
+    'first_call' => ['generateString' => summarizeWorkers($firstCalls, true)],
     'memory' => measureMemory($argv[5], $argv[2], $smoke),
     'operations' => $results,
 ], JSON_THROW_ON_ERROR) . PHP_EOL;

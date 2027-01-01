@@ -123,8 +123,12 @@ if (!str_starts_with($info['php'], $argv[1] . '.')) {
 verify('container', 32, 1);
 verify('multi', 32, 2);
 verify('recycle', 24, 3);
+$results = benchmarkXidRequests([
+    'default' => fn (string $mode) => response(request('single', $mode)),
+    'container' => fn (string $mode) => response(request('container', $mode)),
+]);
 echo json_encode([
     'sapi' => 'fpm-fcgi', 'php' => $info['php'], 'zts' => $info['zts'], 'xid' => $info['xid'],
-    'bench' => benchmarkXidRequests(fn (string $mode) => response(request('single', $mode))),
-    'container_bench' => benchmarkXidRequests(fn (string $mode) => response(request('container', $mode))),
+    'bench' => $results['default'], 'container_bench' => $results['container'],
+    'paired_bench' => $results['paired_bench'],
 ], JSON_THROW_ON_ERROR), PHP_EOL;

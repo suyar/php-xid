@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.4.0**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
+若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.4.1**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -93,7 +93,9 @@ make install
 | `$id->toNullableString()`、`$id->jsonSerialize()` | 非零值返回文本，零值返回 `null`。可直接用于 SQL 可空文本和 `json_encode()` |
 | `$id->compare(Id $other): int` | 按原始字节排序，返回 −1、0 或 1 |
 
-两个 ID 对象支持 `==` 和 `<=>` 按值比较，`===` 检查对象身份。比较两个文本时用 `===` 或 `strcmp()`，避免 `0e…` 数字字符串的宽松比较。支持 `clone`，禁止动态属性和 PHP 原生序列化。持久化时保存二进制或文本。
+两个 ID 对象使用 `==` 和 `<=>` 按值比较，`===` 检查对象身份。对象与字符串比较时，扩展会将 ID 的规范文本和字符串逐字节比较，左右顺序均可。比较**两个字符串**时请使用 `===` 或 `strcmp()`，因为 PHP 可能将不同的 `0e…` 字符串都当作数字零。支持 `clone`，禁止动态属性和 PHP 原生序列化。持久化时保存二进制或文本。
+
+PHP 8.2 和 8.3 的 `toDateTime()` 会调用日期解析器，清空之前的日期诊断信息。解析外部输入后，请立即读取 `DateTimeImmutable::getLastErrors()`。PHP 8.4 及以上会保留诊断信息。所有支持版本的 `timestamp()` 均无此副作用。
 
 ### 批量转换
 
@@ -110,6 +112,16 @@ var_dump(Id::bytesToStrings($packed) === $texts); // bool(true)
 
 `stringsToBytes()` 要求数组的键是从 0 开始的连续整数。非列表数组或非法文本会触发 `ValueError`。即使在弱类型模式下，非字符串元素也会触发 `TypeError`。元素错误会标出从 0 开始的索引，调用失败时不会返回部分结果。
 
+处理大块二进制输入时，可每次转换 256 条并立即消费，避免同时保留所有结果数组。反向转换可用 `array_slice($texts, $offset, 256)` 分段读取。
+
+```php
+for ($offset = 0, $size = strlen($packed); $offset < $size; $offset += 12 * 256) {
+    foreach (Id::bytesToStrings(substr($packed, $offset, 12 * 256)) as $text) {
+        echo $text, PHP_EOL;
+    }
+}
+```
+
 ### 与 Go 互操作
 
 二进制和规范文本格式与 [rs/xid v1.6.0](https://github.com/rs/xid/blob/v1.6.0/id.go) 一致。`toDateTime()` 使用 UTC，Go 的 `Time()` 使用本地时区，建议用 Unix 秒交换时间。JSON 交换时请使用双引号包裹的规范文本或 `null`。PHP 会先处理 JSON 转义再验证 ID，[Go v1.6.0](https://github.com/rs/xid/blob/v1.6.0/id.go#L245-L257) 直接读取引号之间的字节。SQL 可空文本列用 `toNullableString()` 和 `fromNullableString()` 读写，二进制列用 `bytes()` 和 `fromBytes()`。
@@ -122,6 +134,10 @@ var_dump(Id::bytesToStrings($packed) === $texts); // bool(true)
 - **有效 PID** 在 Linux 上会参考 `/proc/self/cpuset`。仅当该文件可读且原始长度超过 1 字节时，将其 IEEE CRC32 与 OS PID 异或，再取低 16 位。否则直接取 PID 的低 16 位。
 - **进程状态**在进程内共享。Linux 和 macOS 上每次生成都会检查完整 OS PID，Windows 则在初始化时读取。Linux 使用 `MADV_WIPEONFORK` 在子进程中清零 PID 缓存，缓存不可用时每次调用 `getpid()`。fork 后子进程在首次生成时重建状态。FPM 同一 worker 的请求共享计数，Swoole 同一进程的协程与 ZTS 线程也共享。进程退出后状态丢失。
 - **计数器**随机起步，每次先加一再写入低 24 位，跨秒不清零。相同机器标识、有效 PID 和秒值最多有 **16,777,216** 个不同计数值。时钟回拨、进程重启和不同容器的标识相同都可能导致碰撞。需要强唯一约束的存储应使用唯一索引。ID 按秒大致有序，不保证全局严格递增，也不应用作访问令牌。
+
+计数器回绕时不会等待或抛出异常。固定时间戳下，同一生成器连续生成的第 1 个和第 16,777,217 个 ID 相同。进入下一秒后，即使计数值相同，时间戳字段也不同。
+
+macOS 上扩展直接使用 IOKit，[Go v1.6.0](https://github.com/rs/xid/blob/v1.6.0/hostid_darwin.go) 则通过 `PATH` 查找 `ioreg`。若服务账号的 `PATH` 受限，Go 可能回退到主机名，而 PHP 仍可读取 UUID。部署时请分别检查两端的机器标识。
 
 ### 指定机器标识
 
@@ -146,7 +162,7 @@ XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EO
 | 两项均未设置，或 `XID_CONTAINER_MODE` 为空或 `0` | 使用默认自动检测 |
 | 未指定编号且设置 `XID_CONTAINER_MODE=1` | 按顺序拼接 `"xid:container:v1\0"`、自动检测来源的 32 字节原始 SHA-256 摘要和系统主机名，再取 SHA-256 的前 3 字节 |
 
-容器模式在进程初始化时调用一次 `gethostname()`，不读取 `HOSTNAME` 环境变量或 HTTP 请求头。如果自动检测也回退到主机名，计算中的两处都使用该主机名。主机名为空或无法读取时，生成方法抛出 `Error`。开关只接受空字符串、`0` 或 `1`，其他值抛出 `ValueError`，修正后可重试。PID、计数器、二进制和文本格式、解析规则保持不变。Go 可以读取这些 ID，其默认生成器不做这一步主机名混合。
+容器模式每次尝试初始化时只有一个线程调用 `gethostname()`，成功后进程内所有线程共享结果。扩展不读取 `HOSTNAME` 环境变量或 HTTP 请求头。如果自动检测也回退到主机名，计算中的两处都使用该主机名。主机名为空或无法读取时，生成方法抛出 `Error`。开关只接受空字符串、`0` 或 `1`，其他值抛出 `ValueError`，修正后可重试。PID、计数器、二进制和文本格式、解析规则保持不变。Go 可以读取这些 ID，其默认生成器不做这一步主机名混合。
 
 使用已安装扩展的镜像时，可在 Docker Compose 中为服务启用容器模式。每个副本应有不同的系统主机名，避免给整个服务配置同一个固定的 `hostname`。
 
@@ -180,6 +196,8 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 
 [工作流](.github/workflows/ci.yml)在 push、pull request 和手动触发时执行。以下为配置范围，每次提交的实际结果及下载附件见 [Actions](https://github.com/suyar/php_xid/actions/workflows/ci.yml)。精确 PHP 补丁版本和构建类型随报告记录。
 
+`xid-results` 附件提供[自动校验](tests/report.py)后的中英文报告、`benchmarks.csv`、各 PHP 小版本的 CSV、Windows x64 DLL 压缩包和 SHA-256 校验值。解压后可执行 `sha256sum -c SHA256SUMS` 验证。各任务还保留自己的原始测量数据。
+
 | 环境 | PHP | 检查项 |
 | --- | --- | --- |
 | Debian x86-64、ARM64 | 8.2–8.6 | Docker 中的 CLI 和 FPM、PHPT、Go 互操作与基准、PHP 内存压力、PIE、[多容器唯一性](tests/containers/run.sh) |
@@ -192,13 +210,16 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 
 [Swoole 矩阵脚本](tests/swoole/matrix.py)读取上游各标签的 `require.php`，取其与项目目标 PHP 版本的交集，再为每个系列选择最高兼容版本测试 4 个并发线程。 每个组合分别在关闭和开启容器模式时运行，结果见 `swoole.json` 和 `swoole-container.json`。
 
-三个 Linux 发行版共用同一套 [FPM FastCGI 测试](tests/fpm/client.php)，检查单 worker 跨 1,000 次请求的计数连续性、双 worker 并发和每处理 8 次请求回收一个 worker。测试还会为进程池指定机器标识，发送同名的 FastCGI 参数，确认请求无法覆盖进程配置。Debian 使用 [PIE 1.6.4](tests/pie/run.sh) 在两个独立容器中分别测试源码目录安装和本地路径仓库按包名安装，每次安装后用新 PHP 进程检查自动加载。 `fpm.json` 中的 `bench` 和 `container_bench` 分别记录关闭和开启容器模式的两个单 worker 进程池的基准。
+三个 Linux 发行版共用同一套 [FPM FastCGI 测试](tests/fpm/client.php)，检查单 worker 跨 1,000 次请求的计数连续性、双 worker 并发和每处理 8 次请求回收一个 worker。测试还会为进程池指定机器标识，发送同名的 FastCGI 参数，确认请求无法覆盖进程配置。Debian 使用 [PIE 1.6.4](tests/pie/run.sh) 在两个独立容器中分别测试解压 Git 归档后安装和本地路径仓库按包名安装，每次安装后用新 PHP 进程检查自动加载。`fpm.json` 中的 `bench` 和 `container_bench` 分别记录关闭和开启容器模式的两个单 worker 进程池的基准。
+
+PIE 1.6.4 无法识别目标解释器的 `php-64bit` 平台包，因此该检查放在 Composer 开发依赖里。C 头文件限制为 64 位构建，PIE 测试会确认整数宽度与实际加载的扩展版本。
 
 ### 正确性与覆盖率
 
-- Debian 的每组任务启动 3 个真实容器，共享测试用的 `/etc/machine-id`，主机名各不相同，PHP 进程的 PID 均为 1。每个容器在每种模式下使用同一个固定秒值生成 600 万个 ID。测试逐条检查 ID，再按机器标识与有效 PID 计算计数区间并集，要求容器模式零重复。有效 PID 相同时，默认模式的对照组故意超过 2²⁴ 的上限，必须复现碰撞。这是压力场景，不能用来估算生产环境的碰撞率。两种模式的统计、同名主机及显式编号的验证见 `containers.json`。
-- PHPT 覆盖不可变对象、异常、比较、JSON、日期边界、PDO SQLite、签名与类型转换。
-- 各平台的 CLI 构建均运行 [PHP 互操作测试](tests/cli/interop.php)，用 [Go 参考程序](tests/reference/main.go)生成的 4,096 组样例验证单条和批量的双向编解码，并在 20 个文本位置逐一尝试全部 256 种字节值，共 5,120 例。随后 Go 校验 PHP 在固定时间戳下生成的 4,096 个 ID 的原始字节、规范文本和唯一性。
+- Debian 的每组任务启动 3 个真实容器，共享测试用的 `/etc/machine-id`，主机名各不相同，PHP 进程的 PID 均为 1。每个容器在每种模式下使用同一个固定秒值生成 600 万个 ID。测试逐条检查 ID，再按机器标识与有效 PID 计算计数区间并集，要求容器模式零重复。有效 PID 相同时，默认模式的对照组故意超过 2²⁴ 的上限，必须复现碰撞。这是压力场景，不能用来估算生产环境的碰撞率。两种模式的统计、同名主机及显式编号的验证见 `containers.json`。 `control_status` 为 `reproduced` 表示默认模式复现了重复，为 `inconclusive` 表示有效 PID 不同且本次对照未观察到重叠。
+- PHPT 覆盖不可变性、异常、比较、JSON、日期边界、PDO SQLite、签名和类型转换。另用 [PHP 8.4 调试版](tests/sanitizers/run.sh)在 `USE_ZEND_ALLOC=0` 下对 PHP 和扩展同时启用 ASan、UBSan，检查弱引用、循环引用、初始化重试及批量转换出错时的资源释放。SQLite 用例在常规测试中运行。
+- [ZTS 测试](tests/swoole/initialize.sh)在独立的测试构建中延迟主机名查询，验证四线程并发首次生成只查询一次，并检查首次查询失败后可以正常重试。性能测试使用常规构建。
+- 各平台的 CLI 构建均运行 [PHP 互操作测试](tests/cli/interop.php)，用 [Go 参考程序](tests/reference/main.go)生成的 4,096 组样例验证单条和批量的双向编解码，并在 20 个文本位置逐一尝试全部 256 种字节值，共 5,120 例。随后 Go 校验 PHP 在固定时间戳下生成的 4,096 个 ID 的原始字节、规范文本和唯一性。 两端还各执行 2²⁴ + 2 次真实生成，检查同秒回绕和跨秒计数连续性。
 - CLI 与 FPM 使用相同用户在 PHP 所在环境中[启动 Go 参考程序](tests/cli/identity.inc)。启用自动检测时，两端对比机器标识的原始字节，并分别将有效 PID 与自身 OS PID 低 16 位异或，比较所得的掩码。
 - 原生测试使用 ASan、UBSan、真实 fork 和 8 个线程，检查计数器回绕与初始化竞争。CI 对默认实现和标量实现各运行 100 万轮确定性随机输入与变异测试，另跑 1 亿次生成和编解码，记录峰值 RSS。
 - Debian 和 Alpine 上每组 PHP 测试在 32 MiB 内存限制下[额外生成 2,000 万个 ID](tests/cli/stress.php)，检查计数和存活内存增长。Alpine 上的所有目标 PHP 版本及 Debian 上的 PHP 8.4 还运行[嵌套 fork 测试](tests/cli/fork.php)。
@@ -207,7 +228,7 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 
 ### 性能
 
-[CLI 对照基准](bench/compare/main.php)在同一台机器上运行 **ext-xid 0.4.0**、**0.3.0**（`9565528`）、**0.2.3**（`c27b8e4`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 11 项操作。轮换输入的解析测试与四项格式转换测试共用 256 个预先生成的 ID。
+[CLI 对照基准](bench/compare/main.php)在同一台机器上运行 **ext-xid 0.4.1**、**0.4.0**（`22dca68`）、**0.3.0**（`9565528`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 11 项操作。轮换输入的解析测试与四项格式转换测试共用 256 个预先生成的 ID。
 
 | 操作 | PHP | Go |
 | --- | --- | --- |
@@ -225,11 +246,15 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 
 解析基准包含返回 ID 的成本。Go 返回 `[12]byte` 数组值，编译器可以直接复制。PHP 每次调用都会创建一个独立的 `Xid\Id` 对象，由 Zend 管理引用计数。循环覆盖上一次结果时还会释放旧对象。PHP/Go 耗时比包含这部分生命周期差异。
 
-PHP 0.4.0 和 0.3.0 调用原生批量方法。0.2.3 在 PHP 循环中调用单条转换方法，计时包含拆分输入或拼接输出。Go 循环调用对应的 rs/xid 方法。
+三个扩展版本均调用原生批量方法，Go 循环调用对应的 rs/xid 方法。
 
-CI 启动 5 组工作进程，每组新建 5 个进程。0.4.0 分别在默认模式和 `XID_CONTAINER_MODE=1` 的独立进程中测量两项生成操作，其他操作只测默认模式。正反轮换顺序，每组计时 10 轮，**合计 50 轮**。首次初始化与读取主机名在计时前完成。各项单条操作每组预热 1 万次，每轮测量 20 万次。批量操作每组预热 40 批，每轮测量 782 批，每批 256 个 ID，每轮共 200,192 个 ID。
+CI 启动 5 组工作进程，每组新建 5 个进程。0.4.1 分别在默认模式和 `XID_CONTAINER_MODE=1` 的独立进程中测量两项生成操作，其他操作只测默认模式。正反轮换顺序，每组计时 10 轮，**合计 50 轮**。首次初始化与读取主机名在计时前完成。各项单条操作每组预热 1 万次，每轮测量 20 万次。批量操作每组预热 40 批，每轮测量 782 批，每批 256 个 ID，每轮共 200,192 个 ID。
 
-Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每秒处理的 ID 数量、PHP/Go 耗时比及当前版本相对 0.3.0 和 0.2.3 的耗时变化。负值表示每个 ID 耗时减少。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。 两项生成操作还会在 `compare.json` 中记录容器模式相对默认模式和 Go 的耗时比 `container_over_php`、`container_over_go`。
+`first_call.generateString` 单独测量 PHP 新进程中的首次生成，计入延迟初始化，排除启动解释器和加载扩展的时间。每种配置有 5 个样本。Go v1.6.0 在包加载时初始化，因此这里不直接比较 Go 的首次调用。
+
+Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每秒处理的 ID 数量、PHP/Go 耗时比及当前版本相对 0.4.0 和 0.3.0 的耗时变化。负值表示每个 ID 耗时减少。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。 两项生成操作还会在 `compare.json` 中记录容器模式相对默认模式和 Go 的耗时比 `container_over_php`、`container_over_go`。
+
+`paired` 先逐轮计算耗时变化，再取变化的中位数及中位绝对偏差（MAD，单位为百分点）。变化幅度相对 MAD 较小时，可能来自调度波动。各任务的 JSON 仍保留分别取中位数后计算的耗时比。
 
 `cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)，使用同一个固定 ID 对照直接转换和经由对象转换的耗时。
 
@@ -243,8 +268,9 @@ Actions 摘要按 **ns/ID** 展示各轮平均耗时的中位数，并列出每�
 ### 内存与并行吞吐量
 
 - [内存测试](bench/resources/memory.php)结果保存在 `compare.json` 的 `memory` 字段。四个独立进程各保留 65,536 项数据，分别使用 PHP 对象数组、PHP 字符串数组、Go `[]xid.ID` 和 Go `[]string`。以垃圾回收后 `memory_get_usage(false)` 或 Go `HeapAlloc` 的增量计算总堆内存和每项字节数，包含数组或切片的底层存储。原生压力测试另外记录进程 RSS。
-- [ZTS 并行基准](bench/resources/parallel.php)在同一容器中对照 1、2、4 个 Swoole 线程或 Go goroutine 执行 `generate` 和 `generateString` 的表现。Go 将 `GOMAXPROCS` 设置为对应的并发数。两端各预热一轮，再交替执行 6 轮，每个线程或 goroutine 生成 20 万个 ID。每轮从最早开始计时到最晚完成，用耗时中位数计算总吞吐量。逐轮数据和 CPU 限制见 `swoole.json` 的 `parallel` 字段。
-- [FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
+- `memory.batch_peak` 对比一次转换 65,536 条和每批 256 条时额外占用的 PHP 堆内存峰值。输入与校验数据提前准备，分块测量包含输入切片，每次转换前释放上一批输出。
+- [ZTS 并行基准](bench/resources/parallel.php)对照 1、2、4 个 Swoole 线程和相同数量的 Go goroutine，`GOMAXPROCS` 设为对应并发数。预热后测量 6 轮，覆盖默认模式、容器模式和 Go 的全部执行顺序。两种 PHP 模式共用同轮 Go 样本。每个线程或 goroutine 生成 20 万个 ID，以最早开始到最晚结束的耗时中位数计算总吞吐量。
+- [FPM 和 Swoole HTTP](tests/bench.inc) 在每对请求间轮换先测的模式，分别记录每请求生成 1 个和 1,000 个文本 ID 的服务端耗时与客户端往返延迟 p50/p95。`paired_bench` 记录容器模式相对默认模式的配对变化。
 
 ## 本地测试与基准
 
@@ -271,13 +297,14 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 报告默认保存在 `reports/local/<模式>-<版本>/`。可用 `XID_REPORT_DIR` 更改父目录。例如，上面的 Alpine 命令将 PHP 8.4 对照结果写入 `reports/check/alpine-8.4/compare.json`。
 
-脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.3.0 源码目录，用 `XID_REFERENCE_DIR` 指定 0.2.3 源码目录。
+脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.4.0 源码目录，用 `XID_REFERENCE_DIR` 指定 0.3.0 源码目录。
 
 第一条命令在 Docker 中快速验证 CLI 对照流程，测量两轮，内存测试每个进程保留 4,096 项数据。第二条命令单独运行完整的并行对照测试。
 
 ```bash
 bench/compare/run.sh 8.4 --smoke > compare.json
-tests/swoole/run.sh 8.5 6.3.3 zts > swoole.json
+tests/swoole/run.sh 8.5 6.3.3 zts --paired > swoole-paired.json
+python3 bench/resources/summary.py swoole-paired.json
 ```
 
 ### 覆盖率与静态分析
@@ -287,6 +314,8 @@ tests/swoole/run.sh 8.5 6.3.3 zts > swoole.json
 ```bash
 tests/native/run.sh reports/core
 tests/coverage/run.sh reports/extension
+tests/sanitizers/run.sh
+tests/swoole/initialize.sh 8.5 6.3.3
 composer install
 tests/static/run.sh
 ```

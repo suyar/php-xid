@@ -1,12 +1,13 @@
 {
     "name": "suyar/php-xid",
-    "description": "Native PHP extension for generating and parsing IDs compatible with rs/xid",
+    "description": "Native 64-bit PHP extension for generating and parsing IDs compatible with rs/xid",
     "type": "php-ext",
     "license": "MIT",
     "require": {
         "php": "^8.2"
     },
     "require-dev": {
+        "php-64bit": "*",
         "phpstan/phpstan": "2.2.8"
     },
     "php-ext": {

@@ -10,10 +10,11 @@ require __DIR__ . '/../bench.inc';
 
 // Deliberately initialize in the parent. Workers must replace inherited PID and seed.
 Id::generate();
-$http = new Server('127.0.0.1', 9501, SWOOLE_PROCESS);
+$port = (int)$argv[1];
+$http = new Server('127.0.0.1', $port, SWOOLE_PROCESS);
 $http->set(['worker_num' => 2, 'reactor_num' => 1, 'enable_coroutine' => true]);
-$http->on('WorkerStart', static function () {
-    file_put_contents('workers', getmypid() . "\n", FILE_APPEND | LOCK_EX);
+$http->on('WorkerStart', static function () use ($port) {
+    file_put_contents("workers-$port", getmypid() . "\n", FILE_APPEND | LOCK_EX);
 });
 $http->on('Request', static function ($request, $response) {
     $mode = substr($request->server['request_uri'], 1);

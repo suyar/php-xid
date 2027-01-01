@@ -73,7 +73,7 @@ int __wrap_madvise(void *addr, size_t len, int advice)
 
 zend_result __wrap_php_random_bytes(void *buf, size_t size, bool should_throw)
 {
-    if (getenv("FIXTURE_FAIL_RANDOM") || size != 3) {
+    if (getenv("FIXTURE_FAIL_RANDOM") || size != 6) {
         if (should_throw) {
             zend_throw_error(NULL, "Test entropy unavailable");
         }
@@ -91,6 +91,6 @@ zend_result __wrap_php_random_bytes(void *buf, size_t size, bool should_throw)
             return FAILURE;
         }
     }
-    memcpy(buf, "\xff\xff\xfe", 3);
+    memcpy(buf, "\xff\xff\xfe\x01\x02\x03", 6);
     return SUCCESS;
 }

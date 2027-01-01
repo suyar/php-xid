@@ -38,7 +38,7 @@ putenv('FIXTURE_FAIL_RANDOM=1');
 rejects(Error::class, fn () => Id::generate());
 putenv('FIXTURE_FAIL_RANDOM');
 $crc = $case !== 'error' && strlen($cpuset ?? '') > 1 ? crc32($cpuset) : 0;
-$prefix = ($expected === null ? "\xff\xff\xfe" : substr(hash('sha256', $expected, true), 0, 3))
+$prefix = ($expected === null ? "\x01\x02\x03" : substr(hash('sha256', $expected, true), 0, 3))
     . pack('n', 0x1e428 ^ $crc);
 
 // A deterministic interleaving during entropy collection, before the first publication.

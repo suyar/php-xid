@@ -5,8 +5,9 @@ declare(strict_types=1);
 use Xid\Id;
 
 // A new process without -d extension=... must load the module enabled by PIE.
-if (!str_starts_with(PHP_VERSION . '.', $argv[1] . '.') || !extension_loaded('xid')) {
-    throw new RuntimeException('Wrong PHP version or PIE did not enable xid');
+if (!str_starts_with(PHP_VERSION . '.', $argv[1] . '.') || PHP_INT_SIZE !== 8 ||
+    !extension_loaded('xid') || phpversion('xid') !== $argv[2]) {
+    throw new RuntimeException('Wrong PHP build or PIE did not enable the expected xid version');
 }
 
 $first = Id::generate(1234567890);

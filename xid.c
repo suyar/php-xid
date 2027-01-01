@@ -151,30 +151,16 @@ static bool xid_host_hash(PHP_SHA256_CTX *hash)
 }
 #endif
 
-static bool xid_machine(uint8_t machine[3])
+/* Only the publishing thread reads the host identity. Do not enter Zend
+ * or raise errors while other threads are waiting for this process. */
+static bool xid_machine(uint8_t machine[3], bool container)
 {
-    bool overridden;
-    if (!xid_machine_override(machine, &overridden)) {
-        return false;
-    }
-    if (overridden) {
-        return true;
-    }
-    bool container;
-    if (!xid_container_mode(&container)) {
-        return false;
-    }
-
     PHP_SHA256_CTX hash;
     bool have_host_id = xid_host_hash(&hash);
     char hostname[256] = {0};
     if (container || !have_host_id) {
         if (gethostname(hostname, sizeof(hostname) - 1) != 0 || !hostname[0]) {
-            if (container) {
-                zend_throw_error(NULL, "XID_CONTAINER_MODE requires a non-empty system hostname");
-                return false;
-            }
-            return php_random_bytes_throw(machine, 3) == SUCCESS;
+            return false;
         }
     }
     if (!have_host_id) {
@@ -222,15 +208,27 @@ static uint16_t xid_effective_pid(int pid)
 
 static ZEND_COLD zend_never_inline bool xid_initialize(int pid)
 {
-    /* Keep all I/O and fallible operations outside the publication section. */
-    uint8_t machine[3], seed[3];
-    if (!xid_machine(machine) || php_random_bytes_throw(seed, sizeof(seed)) != SUCCESS) {
+    /* Environment parsing and entropy collection can throw or re-enter.
+     * Reserve independent fallback bytes in the same random read. */
+    uint8_t machine[3], random[6];
+    bool overridden, container = false;
+    if (!xid_machine_override(machine, &overridden) ||
+            (!overridden && !xid_container_mode(&container)) ||
+            php_random_bytes_throw(random, sizeof(random)) != SUCCESS) {
         return false;
     }
-    uint16_t effective_pid = xid_effective_pid(pid);
-    if (xid_claim(&generator, pid)) {
-        xid_publish(&generator, pid, machine, effective_pid, xid_u24(seed));
+    if (!xid_claim(&generator, pid)) {
+        return true;
     }
+    if (!overridden && !xid_machine(machine, container)) {
+        if (container) {
+            xid_set_owner(&generator, 0);
+            zend_throw_error(NULL, "XID_CONTAINER_MODE requires a non-empty system hostname");
+            return false;
+        }
+        memcpy(machine, random + 3, 3);
+    }
+    xid_publish(&generator, pid, machine, xid_effective_pid(pid), xid_u24(random));
     return true;
 }
 
@@ -307,6 +305,17 @@ static inline int xid_compare_raw(const uint8_t *a, const uint8_t *b)
 
 static int xid_compare(zval *a, zval *b)
 {
+    /* Zend's string comparison treats distinct canonical IDs such as
+     * 0e...010 and 0e...020 as the same number. Compare the exact bytes. */
+    if (Z_TYPE_P(a) == IS_STRING || Z_TYPE_P(b) == IS_STRING) {
+        bool reverse = Z_TYPE_P(a) == IS_STRING;
+        zval *id = reverse ? b : a;
+        zval *str = reverse ? a : b;
+        char text[XID_CHARS];
+        xid_encode(text, xid_from_obj(Z_OBJ_P(id))->raw);
+        int cmp = zend_binary_strcmp(text, XID_CHARS, Z_STRVAL_P(str), Z_STRLEN_P(str));
+        return reverse ? -ZEND_NORMALIZE_BOOL(cmp) : ZEND_NORMALIZE_BOOL(cmp);
+    }
     ZEND_COMPARE_OBJECTS_FALLBACK(a, b);
     return xid_compare_raw(xid_from_obj(Z_OBJ_P(a))->raw, xid_from_obj(Z_OBJ_P(b))->raw);
 }
@@ -635,6 +644,8 @@ PHP_METHOD(Xid_Id, toDateTime)
 #if PHP_VERSION_ID >= 80400
     php_date_initialize_from_ts_long(Z_PHPDATE_P(return_value), seconds, 0);
 #else
+    /* PHP 8.2/8.3 only expose the parser, which also updates getLastErrors().
+     * Leave ownership of its diagnostics with ext/date. */
     char timestamp[12];
     int len = snprintf(timestamp, sizeof(timestamp), "@%u", seconds);
     php_date_initialize(Z_PHPDATE_P(return_value), timestamp, len, NULL, NULL, PHP_DATE_INIT_CTOR);

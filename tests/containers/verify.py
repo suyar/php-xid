@@ -68,9 +68,16 @@ off = replicas(list(zip(HOSTS, [[], ['XID_CONTAINER_MODE=0'], []])), COUNT)
 default = summarize(off)
 if set(default['machines']) != {SOURCE[:3].hex()}:
     raise RuntimeError('Default machine differs from the shared Go-compatible identity')
-# Some kernels expose distinct cpuset paths even with private cgroup namespaces.
-if len(set(default['effective_pids'])) == 1 and default['duplicates'] == 0:
+# Distinct cpuset paths can change the effective PID even with private cgroup
+# namespaces. Only a single shared prefix guarantees overlap in the control.
+if len(set(default['effective_pids'])) == 1 and default['duplicates'] < default['checked_ids'] - LIMIT:
     raise RuntimeError('Expected overlap across 18 million IDs with a single 24-bit counter space')
+if default['duplicates']:
+    control_status = 'reproduced'
+    print(f"PASS default collision control, {default['duplicates']:,} duplicates", file=sys.stderr)
+else:
+    control_status = 'inconclusive'
+    print("INCONCLUSIVE default collision control, effective PIDs differ", file=sys.stderr)
 
 enabled = ['XID_CONTAINER_MODE=1']
 container = summarize(replicas([(host, enabled) for host in HOSTS], COUNT))
@@ -82,8 +89,9 @@ same, override = replicas([(HOSTS[0], enabled), (HOSTS[0], enabled + ['XID_MACHI
 if same['machine'] != expected[0] or override['machine'] != '010203':
     raise RuntimeError('Unexpected repeated hostname or explicit machine override')
 
-print(f"PASS shared machine, {default['duplicates']:,} default and 0 container-mode duplicates", file=sys.stderr)
+print("PASS distinct hostnames, 0 container-mode duplicates", file=sys.stderr)
 print(json.dumps({'php': off[0]['php'], 'xid': off[0]['xid'], 'timestamp': SECOND,
                   'containers': len(HOSTS), 'ids_per_container': COUNT,
+                  'control_status': control_status,
                   'default': default, 'container': container, 'same_hostname_matches': True,
                   'override': override['machine']}))

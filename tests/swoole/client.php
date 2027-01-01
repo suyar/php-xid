@@ -7,11 +7,11 @@ use Xid\Id;
 require __DIR__ . '/../bench.inc';
 require __DIR__ . '/../cli/identity.inc';
 
-function waitForWorkers(int $expected): array
+function waitForWorkers(int $port, int $expected): array
 {
     $deadline = hrtime(true) + 10_000_000_000;
     do {
-        $lines = @file('workers', FILE_IGNORE_NEW_LINES) ?: [];
+        $lines = @file("workers-$port", FILE_IGNORE_NEW_LINES) ?: [];
         if (count($lines) === $expected && count(array_unique($lines)) === $expected) {
             return array_map('intval', array_slice($lines, -2));
         }
@@ -20,9 +20,9 @@ function waitForWorkers(int $expected): array
     throw new RuntimeException("Expected $expected worker starts including reload");
 }
 
-function request(string $mode)
+function request(int $port, string $mode)
 {
-    $socket = stream_socket_client('tcp://127.0.0.1:9501', $errno, $message, 3);
+    $socket = stream_socket_client("tcp://127.0.0.1:$port", $errno, $message, 3);
     $http = "GET /$mode HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     if (!$socket || fwrite($socket, $http) !== strlen($http)) {
         throw new RuntimeException("Swoole request failed: $message");
@@ -42,16 +42,16 @@ function response($socket): array
     return json_decode($parts[1], true, flags: JSON_THROW_ON_ERROR);
 }
 
-function verify(array $workers): void
+function verify(array $workers, int $port, bool $container): void
 {
     $cpuset = (string) @file_get_contents('/proc/self/cpuset');
     $pidMask = strlen($cpuset) > 1 ? crc32($cpuset) : 0;
-    $machine = xidExpectedMachine(getenv('XID_CONTAINER_MODE', true) === '1');
+    $machine = xidExpectedMachine($container);
     $counters = [];
     for ($batch = 0; $batch < 8; ++$batch) {
         $pending = [];
         for ($i = 0; $i < 16; ++$i) {
-            $pending[] = request('check');
+            $pending[] = request($port, 'check');
         }
         foreach ($pending as $socket) {
             [$pid, $cid, $first, $second] = response($socket);
@@ -84,14 +84,30 @@ function verify(array $workers): void
 if (PHP_ZTS || !str_starts_with(PHP_VERSION, $argv[1] . '.') || swoole_version() !== $argv[2]) {
     throw new RuntimeException('Wrong Swoole runtime');
 }
-verify(waitForWorkers(2));
-if (!posix_kill((int) $argv[3], SIGUSR1)) {
-    throw new RuntimeException('Could not request a worker reload');
+$paired = !empty($argv[4]);
+$servers = [[9501, (int)$argv[3], getenv('XID_CONTAINER_MODE', true) === '1']];
+if ($paired) {
+    $servers[] = [9502, (int)$argv[4], true];
 }
-verify(waitForWorkers(4));
-echo json_encode([
-    'sapi' => 'swoole-http', 'php' => PHP_VERSION, 'swoole' => swoole_version(),
-    'container_mode' => getenv('XID_CONTAINER_MODE', true) === '1',
-    'xid' => phpversion('xid'), 'workers' => 2, 'reloads' => 1,
-    'bench' => benchmarkXidRequests(static fn (string $mode) => response(request($mode))),
-], JSON_THROW_ON_ERROR), PHP_EOL;
+foreach ($servers as [$port, $master, $container]) {
+    verify(waitForWorkers($port, 2), $port, $container);
+    if (!posix_kill($master, SIGUSR1)) {
+        throw new RuntimeException('Could not request a worker reload');
+    }
+    verify(waitForWorkers($port, 4), $port, $container);
+    $name = $container ? 'container' : 'default';
+    $senders[$name] = static fn (string $mode) => response(request($port, $mode));
+    $reports[$name] = [
+        'sapi' => 'swoole-http', 'php' => PHP_VERSION, 'swoole' => swoole_version(),
+        'container_mode' => $container,
+        'xid' => phpversion('xid'), 'workers' => 2, 'reloads' => 1,
+    ];
+}
+$results = benchmarkXidRequests($senders);
+foreach ($reports as $name => $_) {
+    $reports[$name]['bench'] = $results[$name];
+    if ($paired) {
+        $reports[$name]['paired_bench'] = $results['paired_bench'];
+    }
+}
+echo json_encode($paired ? $reports : reset($reports), JSON_THROW_ON_ERROR), PHP_EOL;

@@ -7,6 +7,9 @@
 # include <windows.h>
 #else
 # include <stdatomic.h>
+# ifdef ZTS
+#  include <time.h>
+# endif
 #endif
 #include <string.h>
 
@@ -254,12 +257,33 @@ static inline bool xid_claim(xid_generator *g, int pid)
 {
     int owner = xid_owner(g);
     while (owner != pid) {
+        /* Host discovery may require I/O. Yield on contention, never on
+         * the normal generation path or on a child taking over after fork. */
+#ifdef ZTS
+        if (owner == -pid) {
+# ifdef _WIN32
+            Sleep(1);
+# else
+            const struct timespec pause = {0, 50000};
+            nanosleep(&pause, NULL);
+# endif
+        }
+#endif
         if (owner != -pid && xid_acquire(g, owner, pid)) {
             return true;
         }
         owner = xid_owner(g);
     }
     return false;
+}
+
+static inline void xid_set_owner(xid_generator *g, int owner)
+{
+#ifdef _WIN32
+    InterlockedExchange(&g->owner, owner);
+#else
+    atomic_store_explicit(&g->owner, owner, memory_order_release);
+#endif
 }
 
 static inline void xid_publish(xid_generator *g, int pid, const uint8_t machine[3],
@@ -274,11 +298,10 @@ static inline void xid_publish(xid_generator *g, int pid, const uint8_t machine[
     }
 #ifdef _WIN32
     InterlockedExchange(&g->counter, (LONG)seed);
-    InterlockedExchange(&g->owner, pid);
 #else
     atomic_store_explicit(&g->counter, seed, memory_order_relaxed);
-    atomic_store_explicit(&g->owner, pid, memory_order_release);
 #endif
+    xid_set_owner(g, pid);
 }
 
 static inline uint32_t xid_increment(xid_generator *g)
