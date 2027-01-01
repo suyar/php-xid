@@ -6,6 +6,8 @@
 
 面向 Linux、macOS 和 Windows 上 64 位 PHP 8.2–8.6 的原生 C 扩展。生成和解析的 ID 兼容 [rs/xid v1.6.0](https://github.com/rs/xid/tree/v1.6.0) 的 12 字节二进制格式和 20 字符文本格式。同一进程的请求和线程共享一个原子计数器，运行时无需 APCu、Go 或 Swoole。
 
+使用 VS Code、PhpStorm 或 PHPStan 时，安装[配套的 IDE 声明包](#ide-和静态分析)，即可在开发机未加载扩展时获得补全或类型检查。
+
 ```php
 <?php
 declare(strict_types=1);
@@ -80,13 +82,23 @@ make install
 
 ## IDE 和静态分析
 
-在应用的 Composer 项目中安装与原生扩展版本匹配的开发依赖。
+在应用根目录安装 [`suyar/php-xid-stubs`](https://packagist.org/packages/suyar/php-xid-stubs) 作为开发依赖。
 
 ```sh
-composer require --dev suyar/php-xid-stubs:0.4.2
+composer require --dev suyar/php-xid-stubs
 ```
 
-VS Code 安装 PHP Intelephense 后打开项目根目录。PhpStorm 可通过 Composer 自动索引。输入 `Xid\Id::` 查看静态方法，在 `bytesToIds()` 的循环元素上输入 `->` 查看实例方法。声明包不注册运行时自动加载，运行代码仍需安装原生扩展。详见[IDE、单文件和 PHPStan 配置](stubs/README.zh-CN.md)。
+需要指定版本时，在运行环境执行 `php --ri xid` 查看扩展版本，再将 `composer require --dev suyar/php-xid-stubs:X.Y.Z` 中的 `X.Y.Z` 替换为该版本。
+
+| 工具 | 配置 |
+| --- | --- |
+| VS Code | 安装 [PHP Intelephense](https://marketplace.visualstudio.com/items?itemName=bmewburn.vscode-intelephense-client)，打开应用的 `composer.json` 所在目录。 |
+| PhpStorm | 打开 Composer 项目并等待索引完成。若未识别 `Xid\Id`，请检查 **Settings → PHP → Composer → Add packages as libraries**。 |
+| PHPStan | 启用 `phpstan/extension-installer`，或在 `phpstan.neon` 的 `includes` 中加入 `vendor/suyar/php-xid-stubs/extension.neon`。 |
+
+输入 `Xid\Id::` 可查看工厂方法。遍历 `bytesToIds()` 的返回值时，编辑器会将每个元素识别为 `Xid\Id`，并在输入 `->` 后提示实例方法。详见[参数提示、定义跳转和单文件配置](stubs/README.zh-CN.md)。
+
+声明包不注册运行时自动加载。运行应用仍需[安装原生扩展](#安装)，生产部署可用 `composer install --no-dev` 省略声明包。
 
 ## API
 
@@ -230,6 +242,10 @@ printf("machine=%s pid=%04x\n", bin2hex($id->machine()), $id->pid());
 
 CI 将源码、Windows PIE 安装包和基准报告打包为 `xid-release`，并在 Linux 和 Windows 上[验证安装](.github/workflows/pie.yml)。推送 `v0.4.2` 这样的正式版本标签后，[发布工作流](.github/workflows/release.yml)会检查同一提交在 `main` 分支的推送测试是否通过，发布已验证的文件，核对摘要，再同步 Packagist，逐个验证 PHP 8.2–8.6 的公网安装。若流程中断，可在该标签上重跑失败的任务。
 
+每次发布正式版 `vX.Y.Z` 时，GitHub Actions 会将该标签下的 [`stubs/`](stubs/) 同步到 [`suyar/php-xid-stubs`](https://github.com/suyar/php-xid-stubs)，并在 [GitHub Releases](https://github.com/suyar/php-xid-stubs/releases) 和 [Packagist](https://packagist.org/packages/suyar/php-xid-stubs) 自动发布同版本的声明包。
+
+在主仓库的 `stubs/` 中维护声明。主仓库的 `STUBS_DEPLOY_KEY` Secret 对应声明仓库的一把可写部署密钥。声明仓库的默认分支由该工作流同步。主仓库以原子操作推送声明分支和标签，若已有标签指向不同提交，发布会停止。在主仓库的 `main` 分支手动运行[声明同步工作流](.github/workflows/stubs.yml)只会演练推送并检查现有版本。若声明仓库的 [Release 任务](https://github.com/suyar/php-xid-stubs/actions/workflows/release.yml)失败，请先重跑该任务，再重跑主仓库的失败任务。
+
 自动发布需要在仓库 Secrets 中配置 `PACKAGIST_USERNAME` 和 `PACKAGIST_TOKEN`。首次注册需要主 API 令牌，之后建议更换为仅用于更新的安全令牌。
 
 | 环境 | PHP | 检查项 |
@@ -258,7 +274,7 @@ PIE 1.6.4 无法识别目标解释器的 `php-64bit` 平台包，因此该检查
 - 原生测试使用 ASan、UBSan、真实 fork 和 8 个线程，检查计数器回绕与初始化竞争。CI 对默认实现和标量实现各运行 100 万轮确定性随机输入与变异测试，另跑 1 亿次生成和编解码，记录峰值 RSS。
 - Debian 和 Alpine 上每组 PHP 测试在 32 MiB 内存限制下[额外生成 2,000 万个 ID](tests/cli/stress.php)，检查计数和存活内存增长。Alpine 上的所有目标 PHP 版本及 Debian 上的 PHP 8.4 还运行[嵌套 fork 测试](tests/cli/fork.php)。
 - GCC gcov 分开统计原生核心、PHP 8.4 扩展和机器标识环境变量解析器。核心要求行与分支均为 100%。扩展和环境变量解析器分别要求行覆盖至少 95%、实际执行过的分支至少 80%、分支触达至少 90%，计算时包含展开的 Zend 宏。独立夹具模拟读错误、随机源失败、并发初始化和 PID 缓存不可用。
-- [IDE 声明](stubs/xid.stub.php)仅供索引，应用运行时不要加载。CI 通过反射比对原生签名，并以 PHPStan level 9 检查调用方式。
+- [IDE 声明](stubs/xid.stub.php)仅供索引，应用运行时不要加载。CI 通过反射比对原生签名，并以 PHPStan level 9 检查调用方式。CI 还会在独立的 [Composer 项目](tests/ide/run.sh)中验证 Intelephense 补全与定义跳转。
 
 ### 性能
 

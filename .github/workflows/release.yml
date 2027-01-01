@@ -88,3 +88,13 @@ jobs:
     with:
       version: ${{ needs.release.outputs.version }}
       public: true
+
+  stubs:
+    needs: [release, packagist]
+    uses: ./.github/workflows/stubs.yml
+    with:
+      version: ${{ needs.release.outputs.version }}
+    secrets:
+      STUBS_DEPLOY_KEY: ${{ secrets.STUBS_DEPLOY_KEY }}
+      PACKAGIST_USERNAME: ${{ secrets.PACKAGIST_USERNAME }}
+      PACKAGIST_TOKEN: ${{ secrets.PACKAGIST_TOKEN }}

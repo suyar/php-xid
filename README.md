@@ -6,6 +6,8 @@
 
 A native C extension for 64-bit PHP 8.2–8.6 on Linux, macOS and Windows. Generate and parse IDs compatible with the 12-byte binary and 20-character text formats of [rs/xid v1.6.0](https://github.com/rs/xid/tree/v1.6.0). Each process shares one atomic counter across requests and threads. The extension runs without APCu, Go or Swoole.
 
+For completion in VS Code and PhpStorm or type checking with PHPStan, install the [IDE stubs](#ide-and-static-analysis). They work even when the extension is absent on your development machine.
+
 ```php
 <?php
 declare(strict_types=1);
@@ -80,13 +82,23 @@ After manual installation, add `extension=xid.so` once to the relevant PHP confi
 
 ## IDE and static analysis
 
-Install the matching development dependency in your application's Composer project.
+Install [`suyar/php-xid-stubs`](https://packagist.org/packages/suyar/php-xid-stubs) as a development dependency in your application directory.
 
 ```sh
-composer require --dev suyar/php-xid-stubs:0.4.2
+composer require --dev suyar/php-xid-stubs
 ```
 
-Open the project root in VS Code with PHP Intelephense, or let PhpStorm index the Composer dependencies. Try `Xid\Id::` for static methods and `->` on a loop element from `bytesToIds()`. The package registers no runtime autoloader. Running the code still requires the native extension. See [editor setup, single-file support and PHPStan](stubs/README.md).
+To pin the stubs to the installed extension, check `php --ri xid` on the application server and replace `X.Y.Z` in `composer require --dev suyar/php-xid-stubs:X.Y.Z` with that version.
+
+| Tool | Setup |
+| --- | --- |
+| VS Code | Install [PHP Intelephense](https://marketplace.visualstudio.com/items?itemName=bmewburn.vscode-intelephense-client) and open the folder containing your application's `composer.json`. |
+| PhpStorm | Open the Composer project and let it finish indexing. If `Xid\Id` is unresolved, check **Settings → PHP → Composer → Add packages as libraries**. |
+| PHPStan | Enable `phpstan/extension-installer` or add `vendor/suyar/php-xid-stubs/extension.neon` to `includes` in `phpstan.neon`. |
+
+Type `Xid\Id::` to discover the factories. When you iterate over the result of `bytesToIds()`, the editor infers each element as `Xid\Id` and suggests instance methods after `->`. See [signature help, navigation and single-file setup](stubs/README.md).
+
+The stubs register no runtime autoloader. To run the application, [install the native extension](#installation). You can omit the stubs in production with `composer install --no-dev`.
 
 ## API
 
@@ -230,6 +242,10 @@ The `xid-results` artifact includes [verified](tests/report.py) English and Chin
 
 CI builds the source, Windows PIE archives and benchmark reports in the `xid-release` artifact and runs [installation checks](.github/workflows/pie.yml) on Linux and Windows. Pushing a stable tag such as `v0.4.2` starts the [release workflow](.github/workflows/release.yml). It requires a successful push build of the same commit on `main`, publishes the tested files, verifies their digests, syncs Packagist and installs the public package on PHP 8.2–8.6. To resume a release, rerun the failed jobs on that tag.
 
+For each stable `vX.Y.Z` release, GitHub Actions syncs the tagged [`stubs/`](stubs/) directory to [`suyar/php-xid-stubs`](https://github.com/suyar/php-xid-stubs) and publishes the same version on [GitHub Releases](https://github.com/suyar/php-xid-stubs/releases) and [Packagist](https://packagist.org/packages/suyar/php-xid-stubs).
+
+Edit the declarations in this repository's `stubs/` directory. The `STUBS_DEPLOY_KEY` secret holds the private half of a write-enabled deploy key for the stubs repository. Keep its main branch in sync through this workflow. The branch and tag are pushed atomically. A conflicting tag stops publication. Manually run the [stubs workflow](.github/workflows/stubs.yml) on `main` to preview the push and check an existing version without publishing. If the [stubs release job](https://github.com/suyar/php-xid-stubs/actions/workflows/release.yml) fails, rerun it first, then rerun the failed jobs in the extension repository.
+
 Set repository secrets `PACKAGIST_USERNAME` and `PACKAGIST_TOKEN` for automatic publication. First registration requires the main API token. Replace it with the safe token for subsequent updates.
 
 | Environment | PHP | Checks |
@@ -258,7 +274,7 @@ PIE 1.6.4 does not expose Composer’s `php-64bit` platform package for the targ
 - Native tests use ASan, UBSan, real forks and eight threads to check counter wraparound and concurrent initialization. CI runs one million deterministic fuzz cases with mutations for both the default and scalar implementations. It also runs 100 million generation and codec iterations and records peak RSS.
 - Each Debian and Alpine PHP job [generates 20 million additional IDs](tests/cli/stress.php) under a 32 MiB PHP memory limit, checking counters and growth in live memory. [Nested fork tests](tests/cli/fork.php) run on every target PHP version on Alpine and on PHP 8.4 on Debian.
 - GCC gcov reports the native core, the PHP 8.4 extension and the machine override parser separately. The core requires 100% line and branch coverage. Both extension files require 95% line coverage, 80% of branches taken at least once and 90% of branches reached, including expanded Zend macros. Separate fixtures simulate read errors, entropy failures, competing initializers and an unavailable PID cache.
-- The [IDE stub](stubs/xid.stub.php) is for indexing only. Keep it out of the application autoloader. CI checks signatures against the native extension through reflection and analyzes call sites with PHPStan level 9.
+- The [IDE stub](stubs/xid.stub.php) is for indexing only. Keep it out of the application autoloader. CI checks signatures against the native extension through reflection and analyzes call sites with PHPStan level 9. A [separate Composer project](tests/ide/run.sh) exercises Intelephense completion and navigation.
 
 ### Performance
 

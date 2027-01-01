@@ -310,6 +310,7 @@ jobs:
         id: release
         run: |
           python3 tests/release/test_packagist.py
+          tests/release/test-stubs.sh
           python3 tests/release/package.py assets --build reports
           version=$(awk -F'"' '/^#define PHP_XID_VERSION / {print $2}' php_xid.h)
           test -s "docs/releases/v$version.md"
