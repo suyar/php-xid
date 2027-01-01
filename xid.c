@@ -239,7 +239,10 @@ static inline void xid_return_id(zval *return_value, const uint8_t *raw)
     ZVAL_OBJ(return_value, obj);
 }
 
-#if PHP_VERSION_ID < 80700
+/* macOS arm64 benchmarks favor Zend's own free_obj handler. */
+#if PHP_VERSION_ID < 80700 && !defined(__APPLE__)
+#define XID_FAST_FREE
+
 /* A plain Id owns only its inline bytes. Delegate any engine-managed
  * state to Zend. With no declared properties, the optional guard occupies
  * slot zero. Recheck zend_object_std_dtor before extending the fast path. */
@@ -657,7 +660,7 @@ PHP_MINIT_FUNCTION(xid)
     zend_class_implements(xid_ce, 1, php_json_serializable_ce);
     memcpy(&xid_handlers, zend_get_std_object_handlers(), sizeof(xid_handlers));
     xid_handlers.offset = offsetof(xid_object, std);
-#if PHP_VERSION_ID < 80700
+#ifdef XID_FAST_FREE
     xid_handlers.free_obj = xid_free;
 #endif
     xid_handlers.clone_obj = xid_clone;
