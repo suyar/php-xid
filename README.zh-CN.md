@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.2.2**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
+若使用 PHAR 文件，可将 `pie` 换为 `php /path/to/pie.phar`。扩展版本为 **0.2.3**，包名为 `suyar/php-xid`，尚未在 Packagist 公开发布。要在独立环境中验证按包名安装，可使用本地路径仓库，将路径指向包含 `composer.json` 的源码目录。
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -67,7 +67,7 @@ make install
 
 ## API
 
-`Xid\Id` 是不可变的 final 类，实现 `Stringable` 和 `JsonSerializable`。使用下列静态方法创建或恢复 ID。
+`Xid\Id` 是不可变的 final 类，实现 `Stringable` 和 `JsonSerializable`。使用下列静态方法生成、还原 ID 或转换格式。
 
 | 静态方法 | 行为 |
 | --- | --- |
@@ -76,9 +76,11 @@ make install
 | `Id::fromString(string $text): Id` | 接受 20 个小写 Base32hex 字符，字符集为 `0-9a-v`，末位必须是 `0` 或 `g` |
 | `Id::fromJson(string $json): Id` | 接受 JSON 字符串或 `null`，无效 JSON 抛出 `JsonException`，值类型或 ID 非法抛出 `ValueError` |
 | `Id::fromBytes(string $bytes): Id` | 接受恰好 12 字节，可包含任意二进制数据 |
+| `Id::bytesToString(string $bytes): string` | 将恰好 12 个原始字节编码为 20 个小写 Base32hex 字符 |
+| `Id::stringToBytes(string $text): string` | 按 `fromString()` 的规则校验文本，返回 12 字节二进制字符串，保留其中的 NUL 字节 |
 | `Id::nil(): Id`、`Id::fromNullableString(?string $text): Id` | 创建零值，或将数据库中的 `null` 还原成零值 |
 
-非法编码和错误长度抛出 `ValueError`。建议开启 `strict_types` 以避免标量类型的隐式转换。
+若只需要转换格式，可直接调用 `bytesToString()` 和 `stringToBytes()`。两者沿用工厂方法的校验规则，省去中间的 `Id` 对象。非法编码和错误长度抛出 `ValueError`。建议开启 `strict_types` 以避免标量类型的隐式转换。
 
 | 实例方法 | 行为 |
 | --- | --- |
@@ -129,7 +131,7 @@ make install
 
 ### 性能
 
-[CI 基准](bench/compare/main.php)在同一台机器上对照 **ext-xid 0.2.2**、**0.2.1**（`c0adead`）、**0.2.0**（`4419415`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 6 项操作，四种实现在编码与解析时使用相同的输入。
+[CI 基准](bench/compare/main.php)在同一台机器上对照 **ext-xid 0.2.3**、**0.2.2**（`fe6ce79`）、**0.2.0**（`4419415`）和 [**Go rs/xid v1.6.0**](bench/compare/main.go)。`compare.json` 记录以下 7 项操作，四种实现在编码与解析时使用相同的输入。
 
 | 操作 | PHP | Go |
 | --- | --- | --- |
@@ -139,12 +141,26 @@ make install
 | `fromString` | 用 `Id::fromString()` 反复解析同一个文本 ID | `xid.FromString()` 解析相同文本 |
 | `fromStringVaried` | 用 `Id::fromString()` 循环解析预先生成的 256 个不同文本 ID | `xid.FromString()` 按相同顺序解析 |
 | `fromBytes` | 用 `Id::fromBytes()` 解析固定的 12 字节二进制值 | `xid.FromBytes()` 解析相同字节 |
+| `fromBytesVaried` | 用 `Id::fromBytes()` 循环解析 `fromStringVaried` 对应的 256 个原始二进制值 | `xid.FromBytes()` 按相同顺序解析 |
+
+解析基准包含返回 ID 的成本。Go 返回 `[12]byte` 数组值，编译器可以直接复制。PHP 每次调用都会创建一个独立的 `Xid\Id` 对象，由 Zend 管理引用计数。循环覆盖上一次结果时还会释放旧对象。PHP/Go 耗时比包含这部分生命周期差异。
 
 CI 依次启动 5 组独立的工作进程。每组新建 4 个进程，分别运行三个扩展版本和 Go。每个进程对每项操作预热 1 万次。测试轮换起始位置，每种顺序正向、反向各执行一次，每组计时 8 轮，**合计 40 轮**，每轮每个进程对每项操作调用 20 万次。
 
 报告的 ns/op 为各轮单次平均耗时的中位数。计时包含循环和 API 调用，排除启动、输入准备、进程通信和校验。Linux 和 Windows 绑定单核，macOS 以单线程运行测试循环，不绑定 CPU。
 
-Actions 摘要展示 PHP/Go 耗时比，以及当前版本分别相对 0.2.1 和 0.2.0 的单次耗时变化。负值表示更快。附件中的 `compare.json` 保留逐轮数据，`cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)。[FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
+Actions 摘要展示 PHP/Go 耗时比，以及当前版本分别相对 0.2.2 和 0.2.0 的单次耗时变化。负值表示更快。附件中的 `compare.json` 保留逐轮数据。
+
+`cli.json` 记录[独立 PHP CLI 基准](bench/cli.php)，使用同一个固定 ID 对照直接转换和经由对象转换的耗时。
+
+| 直接转换 | 经由 ID 对象转换 |
+| --- | --- |
+| `bytesToString` | `bytesToStringViaId` 执行 `(string) Id::fromBytes($raw)` |
+| `stringToBytes` | `stringToBytesViaId` 执行 `Id::fromString($text)->bytes()` |
+
+每项操作预热 1 万次，再按正反顺序交替测量 7 轮，每轮 10 万次。每条转换路径都在计时结束后校验最后一次结果，报告各轮单次平均耗时的中位数。
+
+[FPM 和 Swoole HTTP 基准](tests/bench.inc)分别记录每请求生成 1 个和 1,000 个文本 ID 时的服务端生成耗时与客户端往返延迟 p50/p95。共享 runner 的耗时仅用于比较趋势。
 
 ## 本地测试与基准
 
@@ -171,7 +187,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 报告默认保存在 `reports/local/<模式>-<版本>/`。可用 `XID_REPORT_DIR` 更改父目录。例如，上面的 Alpine 命令将 PHP 8.4 对照结果写入 `reports/check/alpine-8.4/compare.json`。
 
-脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.2.1 源码目录，用 `XID_REFERENCE_DIR` 指定 0.2.0 源码目录。
+脚本会自动从本地 Git 历史提取两个对照版本的源码到临时目录。缺少某个提交时，脚本会跳过对应版本并调整轮数。没有 Git 历史的源码归档仍可将当前扩展与 Go 对照。也可用 `XID_BASELINE_DIR` 指定 0.2.2 源码目录，用 `XID_REFERENCE_DIR` 指定 0.2.0 源码目录。
 
 ### 覆盖率与静态分析
 

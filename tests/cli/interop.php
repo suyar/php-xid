@@ -15,6 +15,7 @@ foreach ($valid as $line) {
     $raw = hex2bin($hex);
     $id = Id::fromString($text);
     check($id->bytes() === $raw && (string)Id::fromBytes($raw) === $text, $line);
+    check(Id::stringToBytes($text) === $raw && Id::bytesToString($raw) === $text, 'direct ' . $line);
     check($id->timestamp() === unpack('N', $raw)[1] && $id->machine() === substr($raw, 4, 3)
         && $id->pid() === unpack('n', $raw, 7)[1]
         && $id->counter() === unpack('N', "\0" . substr($raw, 9))[1], 'fields ' . $line);
@@ -26,8 +27,11 @@ foreach ($cases as $line) {
     $text = hex2bin($hex);
     if ($expected === '-') {
         rejects(ValueError::class, fn () => Id::fromString($text));
+        rejects(ValueError::class, fn () => Id::stringToBytes($text));
     } else {
         check(bin2hex(Id::fromString($text)->bytes()) === $expected, $line);
+        $raw = hex2bin($expected);
+        check(Id::stringToBytes($text) === $raw && Id::bytesToString($raw) === $text, 'direct ' . $line);
     }
 }
 echo "PHP verified 4096 Go vectors and 5120 mutations\n";

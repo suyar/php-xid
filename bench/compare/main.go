@@ -19,6 +19,7 @@ import (
 var lastID xid.ID
 var lastText string
 var varied [256]string
+var variedBytes [256][]byte
 
 var epoch = time.Now()
 var clock = func() int64 { return time.Since(epoch).Nanoseconds() }
@@ -56,6 +57,10 @@ func measure(op string, n int, sample string) {
 		for i := 0; i < n; i++ {
 			lastID, err = xid.FromBytes(raw)
 		}
+	case "fromBytesVaried":
+		for i := 0; i < n; i++ {
+			lastID, err = xid.FromBytes(variedBytes[i&255])
+		}
 	default:
 		panic("unknown operation")
 	}
@@ -86,6 +91,7 @@ func main() {
 		var id xid.ID
 		copy(id[:], digest[:])
 		varied[i] = id.String()
+		variedBytes[i] = id.Bytes()
 	}
 	fmt.Println(runtime.Version(), xidVersion())
 	in := bufio.NewReader(os.Stdin)

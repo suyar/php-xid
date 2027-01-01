@@ -5,9 +5,9 @@ declare(strict_types=1);
 use Xid\Id;
 
 const SAMPLE = '9m4e2mr0ui3e8a215n4g';
-const OPERATIONS = ['generate', 'generateString', 'encode', 'fromString', 'fromStringVaried', 'fromBytes'];
+const OPERATIONS = ['generate', 'generateString', 'encode', 'fromString', 'fromStringVaried', 'fromBytes', 'fromBytesVaried'];
 
-function measurePhp(string $op, int $n, array $varied): array
+function measurePhp(string $op, int $n, array $varied, array $variedBytes): array
 {
     $sample = SAMPLE;
     $id = Id::fromString($sample);
@@ -43,6 +43,11 @@ function measurePhp(string $op, int $n, array $varied): array
         case 'fromBytes':
             for ($i = 0; $i < $n; ++$i) {
                 $last = Id::fromBytes($raw);
+            }
+            break;
+        case 'fromBytesVaried':
+            for ($i = 0; $i < $n; ++$i) {
+                $last = Id::fromBytes($variedBytes[$i & 255]);
             }
             break;
     }
@@ -86,7 +91,8 @@ if (!extension_loaded('xid')) {
     throw new RuntimeException('Missing xid extension');
 }
 for ($i = 0; $i < 256; ++$i) {
-    $varied[] = (string)Id::fromBytes(substr(hash('sha256', (string)$i, true), 0, 12));
+    $variedBytes[$i] = substr(hash('sha256', (string)$i, true), 0, 12);
+    $varied[$i] = (string)Id::fromBytes($variedBytes[$i]);
 }
 
 // All PHP builds run the same timed function in fresh CLI workers.
@@ -98,7 +104,7 @@ if ($argv[1] === '--worker') {
         if ($op === 'quit') {
             break;
         }
-        echo implode(' ', measurePhp($op, $n, $varied)), PHP_EOL;
+        echo implode(' ', measurePhp($op, $n, $varied, $variedBytes)), PHP_EOL;
         fflush(STDOUT);
     }
     exit;
@@ -161,7 +167,7 @@ for ($group = 0; $group < $groups; ++$group) {
                     [$ns, $before, $last] = measureWorker($workers[$lang], $op, $n);
                     $valid = match ($op) {
                         'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
-                        'fromStringVaried' => $last === $varied[($n - 1) & 255],
+                        'fromStringVaried', 'fromBytesVaried' => $last === $varied[($n - 1) & 255],
                         default => $last === SAMPLE,
                     };
                     if (!$valid || $ns <= 0) {

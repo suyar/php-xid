@@ -6,6 +6,35 @@ declare(strict_types=1);
 use Xid\Id;
 require __DIR__ . '/assert.inc';
 
+$fixture = Id::fromBytes("\xff\0" . str_repeat('a', 10));
+foreach (['fromString', 'fromBytes'] as $factory) {
+    $input = $factory === 'fromBytes' ? $fixture->bytes() : (string)$fixture;
+    $alias =& $input;
+    $first = Id::$factory($input);
+    $second = Id::$factory($alias);
+    check($first !== $second && $first == $second, "$factory independent objects");
+    $map = new WeakMap();
+    $map[$first] = $second;
+    $weak = WeakReference::create($first);
+    check($weak->get() === $first, "$factory live object");
+    $alias[0] = '0';
+    unset($input, $alias, $first);
+    check($weak->get() === null, "$factory released object");
+    check(count($map) === 0, "$factory cleared WeakMap");
+    check(get_object_vars($second) === [], "$factory no exposed properties");
+    check($second->bytes() === $fixture->bytes() && (string)$second === (string)$fixture, "$factory copied input");
+    unset($second);
+}
+
+$cycle = new stdClass();
+$cycle->self = $cycle;
+$cycle->id = clone $fixture;
+$weak = WeakReference::create($cycle->id);
+$map[$cycle->id] = true;
+unset($cycle);
+gc_collect_cycles();
+check($weak->get() === null && count($map) === 0, 'weak references cleared during cycle collection');
+
 foreach ([
     [Id::fromString('0e000000000000000010'), Id::fromString('0e000000000000000020')],
     [Id::fromBytes('0e0000000010'), Id::fromBytes('0e0000000020')],

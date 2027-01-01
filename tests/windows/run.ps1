@@ -71,7 +71,7 @@ function New-XidComparisonDll {
 
 $compare = @()
 if ($env:XID_BASELINE_DIR) {
-    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.2.1'))
+    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.2.2'))
 }
 if ($env:XID_REFERENCE_DIR) {
     $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.2.0'))

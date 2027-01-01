@@ -66,10 +66,10 @@ jobs:
         with:
           persist-credentials: false
       - &baseline
-        name: Check out ext-xid 0.2.1
+        name: Check out ext-xid 0.2.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: c0adead09de61f0f8db9ebbab769f726b850db86
+          ref: fe6ce79a4ae69bd13541eb5a813ec39494746987
           path: baseline
           persist-credentials: false
       - &reference

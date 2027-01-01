@@ -88,25 +88,43 @@ static inline void xid_encode(char *s, const uint8_t *p)
     xid_encode_tail(s + 14, w2);
 }
 
-/* All valid values fit in five bits. Set the high bit on invalid bytes so a
- * single test catches any error, including embedded NUL and non-ASCII bytes. */
-static inline void xid_init_table(uint8_t table[256])
+#if defined(XID_SSE2) || defined(XID_NEON)
+/* The final four characters encode 16 bits. Pre-shift the valid digits and
+ * reserve the high bits for errors, including non-canonical padding. */
+static uint32_t xid_tail[4][256];
+#else
+static uint8_t xid_table[256];
+#endif
+
+static inline void xid_init_tables(void)
 {
     for (int i = 0; i < 1024; ++i) {
         xid_pairs[i][0] = xid_alphabet[i >> 5];
         xid_pairs[i][1] = xid_alphabet[i & 31];
     }
-    memset(table, 0xff, 256);
-    for (int i = 0; i < 32; i++) {
-        table[(unsigned char)xid_alphabet[i]] = (uint8_t)i;
+#if defined(XID_SSE2) || defined(XID_NEON)
+    memset(xid_tail, 0xff, sizeof(xid_tail));
+    for (uint32_t i = 0; i < 32; ++i) {
+        unsigned char c = xid_alphabet[i];
+        xid_tail[0][c] = i << 11;
+        xid_tail[1][c] = i << 6;
+        xid_tail[2][c] = i << 1;
     }
+    xid_tail[3]['0'] = 0;
+    xid_tail[3]['g'] = 1;
+#else
+    memset(xid_table, 0xff, sizeof(xid_table));
+    for (int i = 0; i < 32; i++) {
+        xid_table[(unsigned char)xid_alphabet[i]] = (uint8_t)i;
+    }
+#endif
 }
 
 #if defined(XID_SSE2) || defined(XID_NEON)
 /* The first 16 digits form four groups of 20 bits. Each byte must belong to
  * one of two disjoint ASCII ranges. The last four bytes stay scalar so no
  * vector load can read past the caller's 20-byte input. */
-static inline uint8_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
+static inline uint32_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
 {
 #ifdef XID_SSE2
     __m128i bytes = _mm_loadu_si128((const __m128i *)s);
@@ -122,7 +140,7 @@ static inline uint8_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
     /* Each lane holds B << 32 | A. Place A and B consecutively in bits 51..12. */
     __m128i packed = _mm_or_si128(_mm_slli_epi64(quads, 32), _mm_srli_epi64(quads, 20));
     _mm_storeu_si128((__m128i *)blocks, packed);
-    int valid = _mm_movemask_epi8(bad) == 0;
+    return (uint32_t)_mm_movemask_epi8(bad);
 #else
     uint8x16_t bytes = vld1q_u8(s);
     uint8x16_t digits = vsubq_u8(bytes, vdupq_n_u8('0'));
@@ -136,9 +154,8 @@ static inline uint8_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
                                  vshrq_n_u32(wide, 16));
     uint64x2_t lanes = vreinterpretq_u64_u32(quads);
     vst1q_u64(blocks, vorrq_u64(vshlq_n_u64(lanes, 32), vshrq_n_u64(lanes, 20)));
-    int valid = vminvq_u8(good) == 255;
+    return vminvq_u8(good) ^ 255u;
 #endif
-    return (uint8_t)(valid - 1);
 }
 #else
 /* Eight digits encode five bytes. Decode as we look up the digits, and
@@ -158,24 +175,27 @@ static inline uint8_t xid_decode_block(uint8_t *dst, const uint8_t *s, const uin
 #endif
 
 /* The caller must discard raw when the input is not canonical. */
-static inline bool xid_decode(uint8_t *raw, const uint8_t *s, const uint8_t table[256])
+static inline bool xid_decode(uint8_t *raw, const uint8_t *s)
 {
-    uint8_t a = table[s[16]], b = table[s[17]], c = table[s[18]], d = table[s[19]];
 #if defined(XID_SSE2) || defined(XID_NEON)
+    uint32_t tail = xid_tail[0][s[16]] | xid_tail[1][s[17]] |
+                    xid_tail[2][s[18]] | xid_tail[3][s[19]];
     uint64_t blocks[2];
-    uint8_t invalid = xid_decode16(blocks, s);
-    /* Two 40-bit blocks plus the final 16 bits, in network byte order. */
+    uint32_t invalid = xid_decode16(blocks, s);
     uint64_t high = (blocks[0] << 12) | (blocks[1] >> 28);
-    uint32_t low = ((uint32_t)blocks[1] << 4) | (a << 11) | (b << 6) | (c << 1) | (d >> 4);
+    uint32_t low = ((uint32_t)blocks[1] << 4) | tail;
     xid_store(raw, high, low);
+    return (invalid | (tail >> 16)) == 0;
 #else
+    const uint8_t *table = xid_table;
+    uint8_t a = table[s[16]], b = table[s[17]], c = table[s[18]], d = table[s[19]];
     uint8_t invalid = xid_decode_block(raw, s, table);
     invalid |= xid_decode_block(raw + 5, s + 8, table);
     raw[10] = (a << 3) | (b >> 2);
     raw[11] = (b << 6) | (c << 1) | (d >> 4);
-#endif
     invalid |= a | b | c | d;
     return ((invalid & 0x80) | (d & 15)) == 0;
+#endif
 }
 
 typedef struct {

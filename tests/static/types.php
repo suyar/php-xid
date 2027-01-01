@@ -13,6 +13,8 @@ assertType(Id::class, Id::fromString(text: (string) $id));
 assertType(Id::class, Id::fromNullableString(text: $id->toNullableString()));
 assertType(Id::class, Id::fromJson(json: json_encode($id, JSON_THROW_ON_ERROR)));
 assertType(Id::class, Id::fromBytes(bytes: $id->bytes()));
+assertType('non-empty-string', Id::bytesToString(bytes: $id->bytes()));
+assertType('non-empty-string', Id::stringToBytes(text: (string) $id));
 assertType(Id::class, Id::nil());
 assertType('non-empty-string', $id->bytes());
 assertType('non-empty-string', $id->__toString());

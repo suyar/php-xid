@@ -39,7 +39,7 @@ static bool reference(uint8_t *raw, const uint8_t *s)
     return (window & 15) == 0;
 }
 
-static bool fuzz_case(uint64_t i, const uint8_t table[256])
+static bool fuzz_case(uint64_t i)
 {
     uint8_t raw[XID_BYTES], decoded[XID_BYTES], expected[XID_BYTES], text[XID_CHARS];
     for (int j = 0; j < XID_BYTES; ++j) {
@@ -47,7 +47,7 @@ static bool fuzz_case(uint64_t i, const uint8_t table[256])
     }
     xid_encode((char *) text, raw);
     if (!reference(expected, text) || memcmp(expected, raw, XID_BYTES) ||
-        !xid_decode(decoded, text, table) || memcmp(decoded, raw, XID_BYTES)) {
+        !xid_decode(decoded, text) || memcmp(decoded, raw, XID_BYTES)) {
         return false;
     }
 
@@ -67,7 +67,7 @@ static bool fuzz_case(uint64_t i, const uint8_t table[256])
         text[index] = "0123456789abcdefghijklmnopqrstuv"[next_random() & 31];
     }
     bool valid = reference(expected, text);
-    return xid_decode(decoded, text, table) == valid && (!valid || !memcmp(decoded, expected, XID_BYTES));
+    return xid_decode(decoded, text) == valid && (!valid || !memcmp(decoded, expected, XID_BYTES));
 }
 
 int main(int argc, char **argv)
@@ -76,11 +76,10 @@ int main(int argc, char **argv)
         return 1;
     }
     uint64_t count = strtoull(argv[1], NULL, 10);
-    uint8_t table[256];
-    xid_init_table(table);
+    xid_init_tables();
     for (uint64_t i = 0; i < count; ++i) {
         uint32_t seed = state;
-        if (!fuzz_case(i, table)) {
+        if (!fuzz_case(i)) {
             fprintf(stderr, "Codec mismatch at case %" PRIu64 ", seed 0x%08" PRIx32 "\n", i, seed);
             return 1;
         }

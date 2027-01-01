@@ -51,7 +51,6 @@ static void check_lost_claim(void)
 static const uint8_t sample[] = {
     0x4d, 0x88, 0xe1, 0x5b, 0x60, 0xf4, 0x86, 0xe4, 0x28, 0x41, 0x2d, 0xc9
 };
-static uint8_t table[256];
 
 static void check_vector(const uint8_t *raw, const char *text)
 {
@@ -59,13 +58,13 @@ static void check_vector(const uint8_t *raw, const char *text)
     uint8_t decoded[XID_BYTES];
     xid_encode(encoded, raw);
     assert(memcmp(encoded, text, XID_CHARS) == 0);
-    assert(xid_decode(decoded, (const uint8_t *) text, table));
+    assert(xid_decode(decoded, (const uint8_t *) text));
     assert(memcmp(decoded, raw, XID_BYTES) == 0);
 }
 
 static void check_codec(void)
 {
-    xid_init_table(table);
+    xid_init_tables();
     check_vector(sample, "9m4e2mr0ui3e8a215n4g");
     uint8_t raw[XID_BYTES] = {0};
     check_vector(raw, "00000000000000000000");
@@ -88,7 +87,7 @@ static void check_codec(void)
             input[i] = c;
             bool valid = i == 19 ? (c == '0' || c == 'g')
                 : ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'v'));
-            assert(xid_decode(raw, input, table) == valid);
+            assert(xid_decode(raw, input) == valid);
             if (valid) {
                 xid_encode(text, raw);
                 assert(memcmp(text, input, sizeof(text)) == 0);

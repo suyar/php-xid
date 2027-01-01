@@ -31,7 +31,6 @@ typedef struct {
 
 static zend_class_entry *xid_ce;
 static zend_object_handlers xid_handlers;
-static uint8_t xid_table[256];
 static const uint8_t xid_nil[XID_BYTES] = {0};
 /* Shared by every thread and request in the process, never request-allocated. */
 static xid_generator generator;
@@ -240,6 +239,25 @@ static inline void xid_return_id(zval *return_value, const uint8_t *raw)
     ZVAL_OBJ(return_value, obj);
 }
 
+#if PHP_VERSION_ID < 80700
+/* A plain Id owns only its inline bytes. Delegate any engine-managed
+ * state to Zend. With no declared properties, the optional guard occupies
+ * slot zero. Recheck zend_object_std_dtor before extending the fast path. */
+static void xid_free(zend_object *obj)
+{
+    ZEND_ASSERT(obj->ce == xid_ce && obj->ce->default_properties_count == 0);
+    if (obj->properties ||
+            (OBJ_FLAGS(obj) & IS_OBJ_WEAKLY_REFERENCED) ||
+#ifdef OBJ_EXTRA_FLAGS
+            OBJ_EXTRA_FLAGS(obj) ||
+#endif
+            ((obj->ce->ce_flags & ZEND_ACC_USE_GUARDS) &&
+             Z_TYPE(obj->properties_table[0]) != IS_UNDEF)) {
+        zend_object_std_dtor(obj);
+    }
+}
+#endif
+
 static zend_object *xid_clone(zend_object *original)
 {
     zend_object *copy = xid_new(xid_ce);
@@ -342,31 +360,51 @@ PHP_METHOD(Xid_Id, generateString)
     RETURN_STR(s);
 }
 
+static inline bool xid_parse_text(zend_string *text, uint8_t *raw)
+{
+    if (ZSTR_LEN(text) != XID_CHARS ||
+            !xid_decode(raw, (const uint8_t *)ZSTR_VAL(text))) {
+        zend_value_error("Invalid XID: expected 20 lowercase base32hex characters ending in 0 or g");
+        return false;
+    }
+    return true;
+}
+
 static inline void xid_parse(zval *return_value, zend_string *text)
 {
     uint8_t raw[XID_BYTES];
-    if (ZSTR_LEN(text) != XID_CHARS ||
-            !xid_decode(raw, (const uint8_t *)ZSTR_VAL(text), xid_table)) {
-        zend_value_error("Invalid XID: expected 20 lowercase base32hex characters ending in 0 or g");
-        RETURN_THROWS();
+    if (xid_parse_text(text, raw)) {
+        xid_return_id(return_value, raw);
     }
-    xid_return_id(return_value, raw);
 }
 
-/* All four parsers accept one string. Leave weak scalar coercion, error
- * messages and exceptions from user-defined __toString() to Zend. */
-static inline bool xid_string_arg(zend_execute_data *execute_data, zend_string **value, bool nullable)
+/* Leave coercion, references and argument errors to Zend. */
+static zend_never_inline zend_string *xid_parse_arg(zend_execute_data *execute_data, bool nullable)
 {
+    zend_string *value;
     ZEND_PARSE_PARAMETERS_START(1, 1)
-        Z_PARAM_STR_EX(*value, nullable, 0)
-    ZEND_PARSE_PARAMETERS_END_EX(return false);
-    return true;
+        Z_PARAM_STR_EX(value, nullable, 0)
+    ZEND_PARSE_PARAMETERS_END_EX(return NULL);
+    return value;
+}
+
+static inline bool xid_required_string(zend_execute_data *execute_data, zend_string **out)
+{
+    if (EXPECTED(ZEND_NUM_ARGS() == 1)) {
+        zval *arg = ZEND_CALL_ARG(execute_data, 1);
+        if (EXPECTED(Z_TYPE_P(arg) == IS_STRING)) {
+            *out = Z_STR_P(arg);
+            return true;
+        }
+    }
+    *out = xid_parse_arg(execute_data, false);
+    return *out != NULL;
 }
 
 PHP_METHOD(Xid_Id, fromString)
 {
     zend_string *text;
-    if (!xid_string_arg(execute_data, &text, false)) {
+    if (!xid_required_string(execute_data, &text)) {
         return;
     }
     xid_parse(return_value, text);
@@ -374,11 +412,11 @@ PHP_METHOD(Xid_Id, fromString)
 
 PHP_METHOD(Xid_Id, fromNullableString)
 {
-    zend_string *text;
-    if (!xid_string_arg(execute_data, &text, true)) {
-        return;
-    }
+    zend_string *text = xid_parse_arg(execute_data, true);
     if (!text) {
+        if (UNEXPECTED(EG(exception))) {
+            RETURN_THROWS();
+        }
         xid_return_id(return_value, xid_nil);
         return;
     }
@@ -388,7 +426,7 @@ PHP_METHOD(Xid_Id, fromNullableString)
 PHP_METHOD(Xid_Id, fromJson)
 {
     zend_string *json;
-    if (!xid_string_arg(execute_data, &json, false)) {
+    if (!xid_required_string(execute_data, &json)) {
         return;
     }
 
@@ -407,17 +445,43 @@ PHP_METHOD(Xid_Id, fromJson)
     zval_ptr_dtor(&value);
 }
 
-PHP_METHOD(Xid_Id, fromBytes)
+static inline bool xid_bytes_arg(zend_execute_data *execute_data, const uint8_t **raw)
 {
     zend_string *bytes;
-    if (!xid_string_arg(execute_data, &bytes, false)) {
-        return;
+    if (!xid_required_string(execute_data, &bytes)) {
+        return false;
     }
-    if (ZSTR_LEN(bytes) != XID_BYTES) {
+    if (UNEXPECTED(ZSTR_LEN(bytes) != XID_BYTES)) {
         zend_value_error("Invalid XID: expected exactly 12 bytes");
-        RETURN_THROWS();
+        return false;
     }
-    xid_return_id(return_value, (const uint8_t *)ZSTR_VAL(bytes));
+    *raw = (const uint8_t *)ZSTR_VAL(bytes);
+    return true;
+}
+
+PHP_METHOD(Xid_Id, fromBytes)
+{
+    const uint8_t *raw;
+    if (xid_bytes_arg(execute_data, &raw)) {
+        xid_return_id(return_value, raw);
+    }
+}
+
+PHP_METHOD(Xid_Id, bytesToString)
+{
+    const uint8_t *raw;
+    if (xid_bytes_arg(execute_data, &raw)) {
+        RETURN_STR(xid_string(raw));
+    }
+}
+
+PHP_METHOD(Xid_Id, stringToBytes)
+{
+    zend_string *text;
+    uint8_t raw[XID_BYTES];
+    if (xid_required_string(execute_data, &text) && xid_parse_text(text, raw)) {
+        RETURN_STRINGL((const char *)raw, XID_BYTES);
+    }
 }
 
 PHP_METHOD(Xid_Id, nil)
@@ -535,6 +599,12 @@ ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_bytes, 0, 1, Xid\\Id, 0)
 ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_nil, 0, 0, Xid\\Id, 0)
 ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_encode_bytes, 0, 1, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, bytes, IS_STRING, 0)
+ZEND_END_ARG_INFO()
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_decode_text, 0, 1, IS_STRING, 0)
+    ZEND_ARG_TYPE_INFO(0, text, IS_STRING, 0)
+ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_string, 0, 0, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_nullable, 0, 0, IS_STRING, 1)
@@ -555,6 +625,8 @@ static const zend_function_entry xid_methods[] = {
     PHP_ME(Xid_Id, fromNullableString, arginfo_nullable_parse, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, fromJson, arginfo_json, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, fromBytes, arginfo_bytes, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, bytesToString, arginfo_encode_bytes, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
+    PHP_ME(Xid_Id, stringToBytes, arginfo_decode_text, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, nil, arginfo_nil, ZEND_ACC_PUBLIC | ZEND_ACC_STATIC)
     PHP_ME(Xid_Id, bytes, arginfo_string, ZEND_ACC_PUBLIC)
     PHP_ME(Xid_Id, __toString, arginfo_string, ZEND_ACC_PUBLIC)
@@ -577,7 +649,7 @@ PHP_MINIT_FUNCTION(xid)
 #if defined(__linux__) && defined(MADV_WIPEONFORK)
     xid_init_pid_cache();
 #endif
-    xid_init_table(xid_table);
+    xid_init_tables();
     INIT_NS_CLASS_ENTRY(ce, "Xid", "Id", xid_methods);
     xid_ce = zend_register_internal_class(&ce);
     xid_ce->ce_flags |= ZEND_ACC_FINAL | ZEND_ACC_NO_DYNAMIC_PROPERTIES | ZEND_ACC_NOT_SERIALIZABLE;
@@ -585,6 +657,9 @@ PHP_MINIT_FUNCTION(xid)
     zend_class_implements(xid_ce, 1, php_json_serializable_ce);
     memcpy(&xid_handlers, zend_get_std_object_handlers(), sizeof(xid_handlers));
     xid_handlers.offset = offsetof(xid_object, std);
+#if PHP_VERSION_ID < 80700
+    xid_handlers.free_obj = xid_free;
+#endif
     xid_handlers.clone_obj = xid_clone;
     xid_handlers.compare = xid_compare;
 #if PHP_VERSION_ID >= 80300

@@ -10,8 +10,7 @@ static void exercise(uint64_t count)
 {
     const uint8_t prefix[] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee};
     const uint32_t seed = UINT32_MAX - 2047;
-    uint8_t table[256];
-    xid_init_table(table);
+    xid_init_tables();
     xid_generator g = {0};
     assert(xid_claim(&g, 123));
     xid_publish(&g, 123, prefix, 0xddee, seed);
@@ -24,7 +23,7 @@ static void exercise(uint64_t count)
         assert(xid_u32(raw) == seconds && !memcmp(raw + 4, prefix, sizeof(prefix)));
         assert(xid_u24(raw + 9) == ((seed + i + 1) & 0xffffff));
         xid_encode(text, raw);
-        assert(xid_decode(decoded, (const uint8_t *) text, table));
+        assert(xid_decode(decoded, (const uint8_t *) text));
         assert(!memcmp(decoded, raw, sizeof(raw)));
     }
     assert(g.counter == (uint32_t) (seed + count));

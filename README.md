@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.2.2**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
+For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.2.3**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -67,7 +67,7 @@ After manual installation, add `extension=xid.so` once to the relevant PHP confi
 
 ## API
 
-`Xid\Id` is an immutable final class implementing `Stringable` and `JsonSerializable`. Use its static factories to generate IDs or restore stored values.
+`Xid\Id` is an immutable final class implementing `Stringable` and `JsonSerializable`. Use its static methods to generate IDs, restore stored values or convert between formats.
 
 | Static method | Behavior |
 | --- | --- |
@@ -76,9 +76,11 @@ After manual installation, add `extension=xid.so` once to the relevant PHP confi
 | `Id::fromString(string $text): Id` | Accepts 20 lowercase base32hex characters from `0-9a-v`. The last character must be `0` or `g`. |
 | `Id::fromJson(string $json): Id` | Decodes a JSON string or JSON `null`. Invalid JSON throws `JsonException`. Invalid IDs and other JSON values throw `ValueError`. |
 | `Id::fromBytes(string $bytes): Id` | Accepts exactly 12 bytes of arbitrary binary data. |
+| `Id::bytesToString(string $bytes): string` | Encodes exactly 12 raw bytes as 20 canonical lowercase base32hex characters. |
+| `Id::stringToBytes(string $text): string` | Validates the same text as `fromString()` and returns a 12-byte binary string, preserving NUL bytes. |
 | `Id::nil(): Id`, `Id::fromNullableString(?string $text): Id` | Create the all-zero ID, or parse a nullable database value with `null` mapped to the all-zero ID. |
 
-Invalid encodings and lengths throw `ValueError`. Enable `strict_types` to avoid implicit scalar conversions.
+Use `bytesToString()` and `stringToBytes()` when you only need the converted string. Both skip the intermediate `Id` object and use the same validation as the factories. Invalid encodings and lengths throw `ValueError`. Enable `strict_types` to avoid implicit scalar conversions.
 
 | Instance method | Behavior |
 | --- | --- |
@@ -129,7 +131,7 @@ All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php
 
 ### Performance
 
-The [CI benchmark](bench/compare/main.php) compares **ext-xid 0.2.2**, **0.2.1** (`c0adead`), **0.2.0** (`4419415`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records six operations. All four implementations use the same encoding and parsing inputs.
+The [CI benchmark](bench/compare/main.php) compares **ext-xid 0.2.3**, **0.2.2** (`fe6ce79`), **0.2.0** (`4419415`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records seven operations. All four implementations use the same encoding and parsing inputs.
 
 | Operation | PHP | Go |
 | --- | --- | --- |
@@ -139,12 +141,26 @@ The [CI benchmark](bench/compare/main.php) compares **ext-xid 0.2.2**, **0.2.1**
 | `fromString` | `Id::fromString()` on a fixed text ID | `xid.FromString()` on the same ID |
 | `fromStringVaried` | `Id::fromString()` cycling through 256 precomputed strings | `xid.FromString()` on the same sequence |
 | `fromBytes` | `Id::fromBytes()` on a fixed 12-byte value | `xid.FromBytes()` on the same bytes |
+| `fromBytesVaried` | `Id::fromBytes()` cycling through the 256 raw values behind `fromStringVaried` | `xid.FromBytes()` on the same sequence |
+
+The parsing benchmarks include the cost of returning an ID. Go returns a `[12]byte` value that the compiler can copy directly. PHP creates a distinct, reference-counted `Xid\Id` object on each call and releases the previous result when the loop replaces it. The PHP/Go ratio includes this difference in object lifetime.
 
 CI starts five independent groups of four fresh worker processes, one for each extension build and one for Go. Every worker warms up with 10,000 calls per operation. The benchmark rotates the starting position and runs each order forward and backward. That gives eight measured rounds per group and **40 rounds in total**, with 200,000 calls per worker per operation per round.
 
 The reported ns/op is the median of the round averages. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
 
-The Actions summary shows the PHP/Go time ratio and the change in time per operation relative to 0.2.1 and 0.2.0. Negative percentages mean faster operations. Artifacts include the samples in `compare.json` and a separate [PHP-only CLI benchmark](bench/cli.php) in `cli.json`. The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
+The Actions summary shows the PHP/Go time ratio and the change in time per operation relative to 0.2.2 and 0.2.0. Negative percentages mean faster operations. The raw samples are in `compare.json`.
+
+The separate [PHP CLI benchmark](bench/cli.php) in `cli.json` compares direct conversion with the equivalent two-step operation on the same fixed ID.
+
+| Direct operation | Via an ID object |
+| --- | --- |
+| `bytesToString` | `bytesToStringViaId` runs `(string) Id::fromBytes($raw)` |
+| `stringToBytes` | `stringToBytesViaId` runs `Id::fromString($text)->bytes()` |
+
+It warms up each operation with 10,000 calls, then alternates the order over seven rounds of 100,000 calls. It checks each conversion's final result outside the timed loop and reports the median of the round averages.
+
+The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
 
 ## Local tests and benchmarks
 
@@ -171,7 +187,7 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 Reports go to `reports/local/<mode>-<version>/` by default. `XID_REPORT_DIR` changes the parent directory. For example, the Alpine command above writes the PHP 8.4 comparison to `reports/check/alpine-8.4/compare.json`.
 
-The script extracts the two earlier versions from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.2.1 and `XID_REFERENCE_DIR` for 0.2.0.
+The script extracts the two earlier versions from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.2.2 and `XID_REFERENCE_DIR` for 0.2.0.
 
 ### Coverage and static analysis
 
