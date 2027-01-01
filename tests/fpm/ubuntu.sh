@@ -32,7 +32,8 @@ fi
 # Keep the same pool and FastCGI tests as Docker. Relocate sockets, pid and
 # script paths together and run the workers as the unprivileged runner user.
 mkdir "$work/xid"
-cp worker.php "$work/xid/"
+go -C ../reference build -mod=readonly -o "$work/xid/oracle" .
+cp worker.php ../cli/identity.inc "$work/xid/"
 cp ../bench.inc "$work/"
 sed "s|/tmp/|$work/|g" client.php > "$work/xid/client.php"
 sed -e "s|/tmp/|$work/|g" -e '/^user = /d' -e '/^group = /d' fpm.conf > "$work/fpm.conf"

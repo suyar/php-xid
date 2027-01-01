@@ -16,17 +16,19 @@ checkout_source() {
     local dest=$1 rev=$2
     if git cat-file -e "$rev^{commit}" 2>/dev/null; then
         mkdir "$dest"
-        git archive "$rev" config.m4 xid.c xid_core.h php_xid.h | tar -x -C "$dest"
+        local files=(config.m4 xid.c xid_core.h php_xid.h)
+        if git cat-file -e "$rev:xid_machine.h" 2>/dev/null; then files+=(xid_machine.h); fi
+        git archive "$rev" "${files[@]}" | tar -x -C "$dest"
         echo "$dest"
     else
         echo "Skipping comparison with missing Git revision $rev" >&2
     fi
 }
 if [[ -z ${XID_BASELINE_DIR+x} ]]; then
-    XID_BASELINE_DIR=$(checkout_source "$work/baseline" fe6ce79a4ae69bd13541eb5a813ec39494746987)
+    XID_BASELINE_DIR=$(checkout_source "$work/baseline" c27b8e4420524aeed4811d3e01bcf598d923937a)
 fi
 if [[ -z ${XID_REFERENCE_DIR+x} ]]; then
-    XID_REFERENCE_DIR=$(checkout_source "$work/reference" 44194154ca542f76f3d168a8fbe5c92c752b5fc5)
+    XID_REFERENCE_DIR=$(checkout_source "$work/reference" fe6ce79a4ae69bd13541eb5a813ec39494746987)
 fi
 export XID_BASELINE_DIR XID_REFERENCE_DIR
 base=${XID_REPORT_DIR:-reports/local}

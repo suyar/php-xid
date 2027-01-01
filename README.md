@@ -43,7 +43,7 @@ php --ri xid
 php -r 'echo Xid\Id::generateString(), PHP_EOL;'
 ```
 
-For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.2.3**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
+For a PHAR installation, replace `pie` with `php /path/to/pie.phar`. The extension version is **0.3.0**. The package `suyar/php-xid` has yet to be published on Packagist. To test installation by package name in a separate environment, point a local path repository at the directory containing `composer.json`.
 
 ```bash
 pie repository:add path /absolute/path/to/php_xid
@@ -63,7 +63,7 @@ TEST_PHP_EXECUTABLE="$(command -v php)" REPORT_EXIT_STATUS=1 \
 make install
 ```
 
-After manual installation, add `extension=xid.so` once to the relevant PHP configuration. If you used PIE, check automatic loading first with `php --ri xid`. CLI, FPM and Swoole may read different configuration files. Check the service configuration and restart the FPM or Swoole master process. Applications can require `"ext-xid": "^0.2"` in Composer.
+After manual installation, add `extension=xid.so` once to the relevant PHP configuration. If you used PIE, check automatic loading first with `php --ri xid`. CLI, FPM and Swoole may read different configuration files. Check the service configuration and restart the FPM or Swoole master process. Applications can require `"ext-xid": "^0.3"` in Composer.
 
 ## API
 
@@ -78,6 +78,8 @@ After manual installation, add `extension=xid.so` once to the relevant PHP confi
 | `Id::fromBytes(string $bytes): Id` | Accepts exactly 12 bytes of arbitrary binary data. |
 | `Id::bytesToString(string $bytes): string` | Encodes exactly 12 raw bytes as 20 canonical lowercase base32hex characters. |
 | `Id::stringToBytes(string $text): string` | Validates the same text as `fromString()` and returns a 12-byte binary string, preserving NUL bytes. |
+| `Id::bytesToStrings(string $bytes): array` | Encodes consecutive 12-byte records as a list of canonical strings. The input length must be a multiple of 12. |
+| `Id::stringsToBytes(array $texts): string` | Decodes a list of canonical strings into consecutive 12-byte records without separators. |
 | `Id::nil(): Id`, `Id::fromNullableString(?string $text): Id` | Create the all-zero ID, or parse a nullable database value with `null` mapped to the all-zero ID. |
 
 Use `bytesToString()` and `stringToBytes()` when you only need the converted string. Both skip the intermediate `Id` object and use the same validation as the factories. Invalid encodings and lengths throw `ValueError`. Enable `strict_types` to avoid implicit scalar conversions.
@@ -93,14 +95,46 @@ Use `bytesToString()` and `stringToBytes()` when you only need the converted str
 
 For ID objects, `==` and `<=>` compare values and `===` checks object identity. For encoded strings, use `===` or `strcmp()` to avoid PHP's loose comparison of numeric strings such as `0e…`. IDs support `clone`. Dynamic properties and PHP's native serialization are disabled. Store the raw bytes or the encoded text.
 
+### Batch conversion
+
+Both methods preserve order and duplicates. An empty list maps to an empty string and vice versa. Choose a batch size that fits PHP's array and memory limits.
+
+```php
+use Xid\Id;
+
+$texts = ['9m4e2mr0ui3e8a215n4g', '00000000000000000000'];
+$packed = Id::stringsToBytes($texts);
+var_dump(strlen($packed));                        // int(24)
+var_dump(Id::bytesToStrings($packed) === $texts); // bool(true)
+```
+
+`stringsToBytes()` requires consecutive integer keys starting at zero. An invalid list or malformed text throws `ValueError`. A non-string element throws `TypeError` even in weak typing mode. Element errors identify the zero-based index. The call returns no partial output.
+
+### Interoperability with Go
+
+The binary and canonical text formats match [rs/xid v1.6.0](https://github.com/rs/xid/blob/v1.6.0/id.go). Exchange timestamps as Unix seconds because `toDateTime()` uses UTC and Go's `Time()` uses local time. For JSON, send the canonical quoted ID or `null`. PHP decodes JSON escapes before validating an ID, while [Go v1.6.0](https://github.com/rs/xid/blob/v1.6.0/id.go#L245-L257) reads the bytes inside the quotes literally. For SQL text use `toNullableString()` and `fromNullableString()`. For binary columns use `bytes()` and `fromBytes()`.
+
 ## Generation and uniqueness
 
 Both generation methods read the system clock in whole Unix seconds by default. Near a second boundary, PHP's `time()` may already report the next second. When the timestamp must match your application, read `$seconds = time()` once and pass it to `Id::generate($seconds)` or `Id::generateString($seconds)`.
 
-- **Machine identifier.** On first use, Linux tries `/etc/machine-id`, then `/sys/class/dmi/id/product_uuid`, then the hostname. It preserves trailing newlines in files. Windows uses MachineGuid from the 64-bit registry view and macOS uses the lowercase IOPlatformUUID, matching Go. Both fall back to the hostname. The extension takes the first three bytes of the SHA-256 digest, or uses random bytes if all sources fail.
+- **Automatic machine identifier.** Linux tries `/etc/machine-id`, then `/sys/class/dmi/id/product_uuid`, then the hostname. It preserves trailing newlines in files. Windows uses MachineGuid from the 64-bit registry view and macOS uses the lowercase IOPlatformUUID. Both fall back to the hostname. The extension takes the first three bytes of the SHA-256 digest, or uses random bytes if all sources fail.
 - **Effective PID.** On Linux, if `/proc/self/cpuset` is readable and longer than one byte, the extension XORs its IEEE CRC32 with the OS PID and takes the low 16 bits. Otherwise it uses the low 16 bits of the PID.
 - **Process lifetime.** On Linux and macOS, the generator checks the full OS PID on each call. Windows reads it during initialization. Linux uses `MADV_WIPEONFORK` to clear the cached PID in children and falls back to `getpid()` on each call if the cache is unavailable. Children rebuild state on first use after a fork. Requests on the same FPM worker share one counter, as do Swoole coroutines and ZTS threads in one process. State ends with the process.
 - **Counter limit.** Each generation increments a randomly seeded counter and writes its low 24 bits. The counter continues across seconds. Each combination of machine identifier, effective PID and timestamp allows **16,777,216 distinct values**. Clock rollbacks, process restarts and containers with matching identifiers can cause collisions. Use a unique index when storage must enforce uniqueness. IDs sort roughly by second without a strict global order. Never use them as access tokens.
+
+### Setting the machine identifier
+
+When containers share the same identity and PID range, assign each a distinct `XID_MACHINE_ID` in its process environment. The extension follows [the upstream override rules](https://github.com/rs/xid/blob/34d39051ca0d70f40a8cd8c5491ef835e624b71d/id.go#L148-L165). Go v1.6.0 itself uses automatic discovery.
+
+```bash
+XID_MACHINE_ID=66051 php -r 'echo bin2hex(Xid\Id::generate()->machine()), PHP_EOL;'
+# 010203
+```
+
+- An unset or empty value enables automatic discovery. Decimal values from `0` to `16777215` set the three bytes directly in big-endian order. Leading zeroes, an optional `+` and negative zero are accepted. Spaces, hex prefixes and out-of-range numbers are invalid.
+- The first generation attempt reads the setting. An invalid value throws `ValueError` and allows a retry after correction. Parsing stored IDs works independently. After successful initialization the setting stays fixed until process restart or a fork into a child.
+- For PHP-FPM, put `env[XID_MACHINE_ID] = 66051` in the pool configuration and restart the workers. FastCGI parameters and HTTP headers cannot override it. Configure the environment before serving requests to avoid a request's `putenv()` affecting the worker's first generation.
 
 ## GitHub Actions
 
@@ -118,20 +152,21 @@ The [workflow](.github/workflows/ci.yml) runs on pushes, pull requests and manua
 
 The [Swoole matrix script](tests/swoole/matrix.py) intersects each upstream tag's `require.php` constraint with the target PHP versions. Each series also gets a four-thread test on its highest compatible PHP version.
 
-All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php) for FPM. They verify counter continuity over 1,000 requests to one worker, concurrent requests to two workers and recycling after eight requests per worker. On Debian, [PIE 1.6.4](tests/pie/run.sh) installs the extension from source and by package name from a local path repository in separate containers. A fresh PHP process checks automatic loading after each installation.
+All three Linux distributions use the same [FastCGI checks](tests/fpm/client.php) for FPM. They verify counter continuity over 1,000 requests to one worker, concurrent requests to two workers and recycling after eight requests per worker. The tests also check pool-level machine IDs and send a conflicting FastCGI parameter to verify isolation. On Debian, [PIE 1.6.4](tests/pie/run.sh) installs the extension from source and by package name from a local path repository in separate containers. A fresh PHP process checks automatic loading after each installation.
 
 ### Correctness and coverage
 
 - PHPT covers immutability, exceptions, comparisons, JSON, date boundaries, PDO SQLite, signatures and type coercion.
-- Each CLI build runs the [PHP interoperability checks](tests/cli/interop.php) against the [Go reference program](tests/reference/main.go). PHP checks 4,096 binary/text pairs and all 256 byte values at each of 20 text positions (5,120 cases). Go then verifies the bytes, canonical text and uniqueness of 4,096 PHP-generated IDs at a fixed timestamp.
+- Each CLI build runs the [PHP interoperability checks](tests/cli/interop.php) against the [Go reference program](tests/reference/main.go). PHP checks 4,096 binary/text pairs in both directions, individually and in a batch, and tries all 256 byte values at each of 20 text positions (5,120 cases). Go then verifies the bytes, canonical text and uniqueness of 4,096 PHP-generated IDs at a fixed timestamp.
+- CLI and FPM [launch the reference program](tests/cli/identity.inc) under the same user in the same environment as PHP. With automatic discovery enabled, the tests compare machine bytes and PID masks. Each process computes its mask by XORing the effective PID with the low 16 bits of its own OS PID.
 - Native tests use ASan, UBSan, real forks and eight threads to check counter wraparound and concurrent initialization. CI runs one million deterministic fuzz cases with mutations for both the default and scalar implementations. It also runs 100 million generation and codec iterations and records peak RSS.
 - Each Debian and Alpine PHP job [generates 20 million additional IDs](tests/cli/stress.php) under a 32 MiB PHP memory limit, checking counters and growth in live memory. [Nested fork tests](tests/cli/fork.php) run on every target PHP version on Alpine and on PHP 8.4 on Debian.
-- GCC gcov reports the native core and PHP 8.4 extension separately. The core requires 100% line and branch coverage. The extension includes expanded Zend macros and requires 95% line coverage, 80% of branches taken at least once and 90% of branches reached. Separate fixtures simulate read errors, entropy failures, competing initializers and an unavailable PID cache.
+- GCC gcov reports the native core, the PHP 8.4 extension and the machine override parser separately. The core requires 100% line and branch coverage. Both extension files require 95% line coverage, 80% of branches taken at least once and 90% of branches reached, including expanded Zend macros. Separate fixtures simulate read errors, entropy failures, competing initializers and an unavailable PID cache.
 - The [IDE stub](stubs/xid.stub.php) is for indexing only. Keep it out of the application autoloader. CI checks signatures against the native extension through reflection and analyzes call sites with PHPStan level 9.
 
 ### Performance
 
-The [CI benchmark](bench/compare/main.php) compares **ext-xid 0.2.3**, **0.2.2** (`fe6ce79`), **0.2.0** (`4419415`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records seven operations. All four implementations use the same encoding and parsing inputs.
+The [CLI comparison](bench/compare/main.php) runs **ext-xid 0.3.0**, **0.2.3** (`c27b8e4`), **0.2.2** (`fe6ce79`) and [**Go rs/xid v1.6.0**](bench/compare/main.go) on the same machine. The `compare.json` artifact records 11 operations. The varied inputs and all four conversions share a sequence of 256 precomputed IDs.
 
 | Operation | PHP | Go |
 | --- | --- | --- |
@@ -142,14 +177,18 @@ The [CI benchmark](bench/compare/main.php) compares **ext-xid 0.2.3**, **0.2.2**
 | `fromStringVaried` | `Id::fromString()` cycling through 256 precomputed strings | `xid.FromString()` on the same sequence |
 | `fromBytes` | `Id::fromBytes()` on a fixed 12-byte value | `xid.FromBytes()` on the same bytes |
 | `fromBytesVaried` | `Id::fromBytes()` cycling through the 256 raw values behind `fromStringVaried` | `xid.FromBytes()` on the same sequence |
+| `bytesToString` | `Id::bytesToString()` | `xid.FromBytes()` followed by `String()` |
+| `stringToBytes` | `Id::stringToBytes()` | `xid.FromString()` followed by `Bytes()` |
+| `bytesToStrings` | `Id::bytesToStrings()` on 3,072 packed bytes | Loop over 256 records and return a `[]string` |
+| `stringsToBytes` | `Id::stringsToBytes()` on 256 strings | Decode each ID and copy it into one 3,072-byte buffer |
 
 The parsing benchmarks include the cost of returning an ID. Go returns a `[12]byte` value that the compiler can copy directly. PHP creates a distinct, reference-counted `Xid\Id` object on each call and releases the previous result when the loop replaces it. The PHP/Go ratio includes this difference in object lifetime.
 
-CI starts five independent groups of four fresh worker processes, one for each extension build and one for Go. Every worker warms up with 10,000 calls per operation. The benchmark rotates the starting position and runs each order forward and backward. That gives eight measured rounds per group and **40 rounds in total**, with 200,000 calls per worker per operation per round.
+For batch comparisons, 0.2.3 loops over the single-ID conversion methods in PHP, including splitting the input or concatenating the output. Go loops over the corresponding rs/xid methods. A dash for 0.2.2 indicates that it lacks the four conversion methods.
 
-The reported ns/op is the median of the round averages. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
+CI starts five independent groups of four fresh processes. Rotating the starting position and reversing each order gives eight measured rounds per group and **40 rounds in total**. Each single-ID operation has 10,000 warmup calls per group and 200,000 calls per round. Batch operations use 40 warmup batches and 782 measured batches per round, or 200,192 IDs per round.
 
-The Actions summary shows the PHP/Go time ratio and the change in time per operation relative to 0.2.2 and 0.2.0. Negative percentages mean faster operations. The raw samples are in `compare.json`.
+The Actions summary reports the median of the round averages in **ns/ID**, throughput in IDs/s, the PHP/Go time ratio and changes relative to 0.2.3 and 0.2.2. Negative percentages mean less time per ID. Timing includes loops and API calls, excluding startup, input preparation, communication and verification. Linux and Windows pin the comparison to one CPU. macOS runs single-threaded loops without CPU pinning.
 
 The separate [PHP CLI benchmark](bench/cli.php) in `cli.json` compares direct conversion with the equivalent two-step operation on the same fixed ID.
 
@@ -160,7 +199,11 @@ The separate [PHP CLI benchmark](bench/cli.php) in `cli.json` compares direct co
 
 It warms up each operation with 10,000 calls, then alternates the order over seven rounds of 100,000 calls. It checks each conversion's final result outside the timed loop and reports the median of the round averages.
 
-The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
+### Memory and parallel throughput
+
+- The [memory check](bench/resources/memory.php) records `compare.json` → `memory`. Four fresh processes each retain 65,536 items, using a PHP array of `Id` objects or strings and a Go slice of `xid.ID` values or strings. The increase in `memory_get_usage(false)` or Go `HeapAlloc` after garbage collection includes the array or slice storage. The report gives retained heap bytes and bytes per item. Process RSS is measured separately in the native stress test.
+- The [ZTS benchmark](bench/resources/parallel.php) compares `generate` and `generateString` with 1, 2 and 4 Swoole threads or Go goroutines in one container. Go sets `GOMAXPROCS` to the worker count. After one warmup pair, PHP and Go alternate the order over six measured pairs. Each worker generates 200,000 IDs. Aggregate throughput uses the median wall time from the earliest start to the latest finish. See `swoole.json` → `parallel` for samples and CPU limits.
+- The [FPM and Swoole HTTP benchmark](tests/bench.inc) reports server generation time separately from client p50/p95 round trips for requests generating one or 1,000 text IDs. Shared runner timings are useful for tracking trends.
 
 ## Local tests and benchmarks
 
@@ -187,7 +230,14 @@ XID_REPORT_DIR=reports/check tests/local.sh alpine 8.2 8.3 8.4 8.5 8.6
 
 Reports go to `reports/local/<mode>-<version>/` by default. `XID_REPORT_DIR` changes the parent directory. For example, the Alpine command above writes the PHP 8.4 comparison to `reports/check/alpine-8.4/compare.json`.
 
-The script extracts the two earlier versions from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.2.2 and `XID_REFERENCE_DIR` for 0.2.0.
+The script extracts the comparison builds from local Git history into temporary directories. If a revision is missing, it skips that version and adjusts the round count. A source archive without Git history still compares the current build with Go. To supply your own source directories, set `XID_BASELINE_DIR` for 0.2.3 and `XID_REFERENCE_DIR` for 0.2.2.
+
+For a quick Docker check, run the CLI comparison with two measured rounds and 4,096 retained items per process. The second command runs the full parallel comparison separately.
+
+```bash
+bench/compare/run.sh 8.4 --smoke > compare.json
+tests/swoole/run.sh 8.5 6.3.3 zts > swoole.json
+```
 
 ### Coverage and static analysis
 

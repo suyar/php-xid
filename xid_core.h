@@ -21,6 +21,14 @@
 #define XID_BYTES 12
 #define XID_CHARS 20
 
+/* MSVC otherwise emits separate call frames for the codec and object
+ * factory and spills the decoded 12 bytes between them. */
+#if defined(_MSC_VER)
+# define XID_INLINE __forceinline
+#else
+# define XID_INLINE inline
+#endif
+
 static const char xid_alphabet[] = "0123456789abcdefghijklmnopqrstuv";
 
 static inline uint32_t xid_u32(const uint8_t *p)
@@ -124,7 +132,7 @@ static inline void xid_init_tables(void)
 /* The first 16 digits form four groups of 20 bits. Each byte must belong to
  * one of two disjoint ASCII ranges. The last four bytes stay scalar so no
  * vector load can read past the caller's 20-byte input. */
-static inline uint32_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
+static XID_INLINE uint32_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
 {
 #ifdef XID_SSE2
     __m128i bytes = _mm_loadu_si128((const __m128i *)s);
@@ -175,7 +183,7 @@ static inline uint8_t xid_decode_block(uint8_t *dst, const uint8_t *s, const uin
 #endif
 
 /* The caller must discard raw when the input is not canonical. */
-static inline bool xid_decode(uint8_t *raw, const uint8_t *s)
+static XID_INLINE bool xid_decode(uint8_t *raw, const uint8_t *s)
 {
 #if defined(XID_SSE2) || defined(XID_NEON)
     uint32_t tail = xid_tail[0][s[16]] | xid_tail[1][s[17]] |
@@ -201,14 +209,21 @@ static inline bool xid_decode(uint8_t *raw, const uint8_t *s)
 typedef struct {
 #ifdef _WIN32
     volatile LONG owner;
-    volatile LONG counter;
 #else
     _Atomic int owner;
-    _Atomic uint32_t counter;
 #endif
     uint32_t prefix;  /* Machine and the high PID byte. */
     uint32_t pid_low; /* Low PID byte above the 24-bit counter. */
     char middle[4][8];
+    /* Keep writes to the shared counter off the cache line holding the
+     * read-only process identity. There is still one sequence per process. */
+#ifdef _MSC_VER
+    __declspec(align(64)) volatile LONG counter;
+#elif defined(_WIN32)
+    _Alignas(64) volatile LONG counter;
+#else
+    _Alignas(64) _Atomic uint32_t counter;
+#endif
 } xid_generator;
 
 /* Interlocked operations also cover PHP SDKs built with MSVC before C11 atomics. */

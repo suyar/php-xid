@@ -79,6 +79,11 @@ func main() {
 		mutations()
 	case os.Args[1] == "verify":
 		verifyPHP()
+	case os.Args[1] == "identity":
+		// Separate processes have different PIDs. Compare only the cpuset
+		// contribution after removing the low 16 bits of our own PID.
+		id := xid.New()
+		fmt.Printf("%x %04x\n", id.Machine(), id.Pid()^uint16(os.Getpid()))
 	default:
 		panic("unexpected mode")
 	}

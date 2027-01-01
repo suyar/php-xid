@@ -23,7 +23,14 @@ $expected = ($pid ^ (strlen($cpuset) > 1 ? crc32($cpuset) : 0)) & 0xffff;
 $time = 1700000000;
 $id = Id::generate($time);
 $next = Id::fromString(Id::generateString($time));
+if ($mode === 'identity') {
+    require __DIR__ . '/identity.inc';
+    verifyGoIdentity($id, __DIR__ . '/oracle');
+}
 if (PHP_SAPI !== 'fpm-fcgi' || !extension_loaded('xid') ||
+    ($_SERVER['XID_MACHINE_ID'] ?? '') !== 'not-a-number' ||
+    ($mode === 'multi' && $id->machine() !== "\x01\x02\x03") ||
+    ($mode === 'recycle' && $id->machine() !== "\0\0\0") ||
     $id->pid() !== $expected || $next->pid() !== $expected ||
     $id->timestamp() !== $time || $next->timestamp() !== $time ||
     $id->machine() !== $next->machine() ||

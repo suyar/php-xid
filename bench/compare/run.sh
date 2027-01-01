@@ -26,6 +26,7 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$work:/compare:ro" "${mount
             mkdir "$2"
             cd "$2"
             cp "$1/config.m4" "$1/xid.c" "$1/php_xid.h" "$1/xid_core.h" .
+            if [ -f "$1/xid_machine.h" ]; then cp "$1/xid_machine.h" .; fi
             (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {
                 cat build.log >&2
                 exit 1
@@ -45,7 +46,7 @@ docker run --rm --network none -v "$PWD:/src:ro" -v "$work:/compare:ro" "${mount
         cpu=${allowed%%[-,]*}
         exec taskset -c "$cpu" php -n -d display_errors=stderr -d extension="$PWD/current/modules/xid.so" \
             /src/bench/compare/main.php "$1" /compare/go-xid "$cpu" "$2" "$PWD/current/modules/xid.so" "${previous:-}" "${reference:-}"
-    ' sh "$1" "${2:-}" > "$work/compare.json"
+    ' sh "$1" "${2:---full}" > "$work/compare.json"
 
 python3 bench/compare/summary.py "$work/compare.json" >&2
 cat "$work/compare.json"

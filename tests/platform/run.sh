@@ -31,6 +31,7 @@ build_extension() (
     mkdir "$2"
     cd "$2"
     cp "$src"/{config.m4,xid.c,php_xid.h,xid_core.h} .
+    if [[ -f "$src/xid_machine.h" ]]; then cp "$src/xid_machine.h" .; fi
     phpize
     ./configure --enable-xid --with-php-config="$(command -v php-config)"
     make -j2
@@ -49,7 +50,7 @@ cp -r tests/cli "$work/current/tests"
 )
 ext="$work/current/modules/xid.so"
 php -n -d extension="$ext" --ri xid
-php -n -d extension="$ext" tests/cli/interop.php "$work" "$version"
+php -n -d extension="$ext" tests/cli/interop.php "$work" "$version" "$work/oracle"
 "$work/oracle" verify < "$work/php-ids"
 php -n -d extension="$ext" bench/cli.php | tee "$report/cli.json"
 if [[ $(uname) == Linux && -n ${RUNNER_TEMP:-} ]]; then

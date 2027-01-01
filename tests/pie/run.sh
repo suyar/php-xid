@@ -12,7 +12,7 @@ echo "16e87b4e3870dc3045690afaf0b6833dab4af23b418cebd121aedb96ffe1946d  $phar" |
 for mode in local named; do
     docker run --rm --network none -e COMPOSER_ROOT_VERSION=dev-main \
         -v "$PWD:/src:ro" -v "$phar:/tmp/pie.phar:ro" -w /tmp/xid "php:$version-cli" sh -ec '
-            cp /src/composer.json /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h .
+            cp /src/composer.json /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h /src/xid_machine.h .
             if [ "$2" = local ]; then
                 php /tmp/pie.phar install --no-interaction -j2
             else

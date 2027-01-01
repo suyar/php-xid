@@ -9,6 +9,7 @@ parameters:
     paths:
         - tests/static
         - tests/cli/assert.inc
+        - tests/cli/identity.inc
         - tests/cli/fork.php
         - tests/fpm/worker.php
         - tests/pie/check.php

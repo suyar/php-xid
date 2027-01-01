@@ -8,6 +8,13 @@ import sys
 import tempfile
 
 
+def extension_path(value):
+    path = Path(value)
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"Expected an extension file, got {value!r}")
+    return path.resolve().as_posix()
+
+
 def pin_cpu():
     # Both child processes inherit the affinity of this launcher.
     if sys.platform == "linux":
@@ -35,12 +42,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", choices=["8.2", "8.3", "8.4", "8.5", "8.6"])
     parser.add_argument("--php", default="php")
-    parser.add_argument("--extension", required=True, type=Path)
-    parser.add_argument("--baseline", type=Path, help="Previously built xid extension for the same PHP")
-    parser.add_argument("--reference", type=Path, help="Optional second comparison build for the same PHP")
+    parser.add_argument("--extension", required=True, type=extension_path)
+    parser.add_argument("--baseline", type=extension_path, help="Previously built xid extension for the same PHP")
+    parser.add_argument("--reference", type=extension_path, help="Optional second comparison build for the same PHP")
     parser.add_argument("--smoke", action="store_true")
     args = parser.parse_args()
-    extension = args.extension.resolve(strict=True).as_posix()
+    extension = args.extension
     here = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as work:
         go = Path(work) / ("go-xid.exe" if os.name == "nt" else "go-xid")
@@ -57,8 +64,7 @@ def main():
             args.version, go, pin_cpu(),
         ]
         command.extend(["--smoke" if args.smoke else "--full", extension])
-        for dll in (args.baseline, args.reference):
-            command.append(dll.resolve(strict=True).as_posix() if dll else "")
+        command.extend([args.baseline or "", args.reference or ""])
         report = Path(work) / "compare.json"
         with report.open("wb") as out:
             subprocess.run(command, stdout=out, check=True)
@@ -67,4 +73,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)
+    except OSError as exc:
+        sys.exit(str(exc))

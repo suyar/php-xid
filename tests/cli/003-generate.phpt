@@ -6,6 +6,8 @@ declare(strict_types=1);
 use Xid\Id;
 require __DIR__ . '/assert.inc';
 
+// An empty override must still use the platform machine identifier.
+putenv('XID_MACHINE_ID=');
 $cpuset = PHP_OS_FAMILY === 'Linux' ? (string) @file_get_contents('/proc/self/cpuset') : '';
 $pid = (getmypid() ^ (strlen($cpuset) > 1 ? crc32($cpuset) : 0)) & 0xffff;
 if (PHP_OS_FAMILY === 'Windows') {

@@ -4,11 +4,31 @@ declare(strict_types=1);
 
 use Xid\Id;
 
-const SAMPLE = '9m4e2mr0ui3e8a215n4g';
-const OPERATIONS = ['generate', 'generateString', 'encode', 'fromString', 'fromStringVaried', 'fromBytes', 'fromBytesVaried'];
+require_once __DIR__ . '/../resources/memory.php';
 
-function measurePhp(string $op, int $n, array $varied, array $variedBytes): array
+const SAMPLE = '9m4e2mr0ui3e8a215n4g';
+const BATCH_SIZE = 256;
+const BATCH_CONVERSIONS = ['bytesToStrings', 'stringsToBytes'];
+const CONVERSIONS = ['bytesToString', 'stringToBytes', ...BATCH_CONVERSIONS];
+const OPERATIONS = [
+    'generate', 'generateString', 'encode', 'fromString', 'fromStringVaried', 'fromBytes', 'fromBytesVaried',
+    ...CONVERSIONS,
+];
+
+function conversionMode(): string
 {
+    if (!method_exists(Id::class, 'bytesToString') || !method_exists(Id::class, 'stringToBytes')) {
+        return 'unsupported';
+    }
+    return method_exists(Id::class, 'bytesToStrings') && method_exists(Id::class, 'stringsToBytes')
+        ? 'batch' : 'scalar';
+}
+
+function measurePhp(string $op, int $n, array $varied, array $variedBytes, string $packed, bool $batch): array
+{
+    if ($n <= 0) {
+        throw new InvalidArgumentException('Expected a positive iteration count');
+    }
     $sample = SAMPLE;
     $id = Id::fromString($sample);
     $raw = $id->bytes();
@@ -50,8 +70,63 @@ function measurePhp(string $op, int $n, array $varied, array $variedBytes): arra
                 $last = Id::fromBytes($variedBytes[$i & 255]);
             }
             break;
+        case 'bytesToString':
+            for ($i = 0; $i < $n; ++$i) {
+                $last = Id::bytesToString($variedBytes[$i & 255]);
+            }
+            break;
+        case 'stringToBytes':
+            for ($i = 0; $i < $n; ++$i) {
+                $last = Id::stringToBytes($varied[$i & 255]);
+            }
+            break;
+        case 'bytesToStrings':
+            if ($batch) {
+                for ($i = 0; $i < $n; ++$i) {
+                    $last = Id::bytesToStrings($packed);
+                }
+            } else {
+                // The scalar baseline must consume the same packed input.
+                for ($i = 0; $i < $n; ++$i) {
+                    $last = [];
+                    for ($j = 0; $j < strlen($packed); $j += 12) {
+                        $last[] = Id::bytesToString(substr($packed, $j, 12));
+                    }
+                }
+            }
+            break;
+        case 'stringsToBytes':
+            if ($batch) {
+                for ($i = 0; $i < $n; ++$i) {
+                    $last = Id::stringsToBytes($varied);
+                }
+            } else {
+                for ($i = 0; $i < $n; ++$i) {
+                    $last = '';
+                    foreach ($varied as $text) {
+                        $last .= Id::stringToBytes($text);
+                    }
+                }
+            }
+            break;
+        default:
+            throw new InvalidArgumentException("Unknown operation $op");
     }
     $ns = hrtime(true) - $start;
+    // Validate the complete final batch outside timing. Keep the pipe response small.
+    if ($op === 'bytesToStrings') {
+        if ($last !== $varied) {
+            throw new RuntimeException('Invalid text batch');
+        }
+        $last = $last[BATCH_SIZE - 1];
+    } elseif ($op === 'stringsToBytes') {
+        if ($last !== $packed) {
+            throw new RuntimeException('Invalid binary batch');
+        }
+        $last = Id::fromBytes(substr($last, -12));
+    } elseif ($op === 'stringToBytes') {
+        $last = Id::fromBytes($last);
+    }
     return [$ns, $before, (string)$last];
 }
 
@@ -66,12 +141,14 @@ function startWorker(array $command): array
 
 function measureWorker(array $worker, string $op, int $n): array
 {
-    fprintf($worker['input'], "%s %d %s\n", $op, $n, SAMPLE);
+    if (fprintf($worker['input'], "%s %d %s\n", $op, $n, SAMPLE) === false) {
+        throw new RuntimeException("Could not request $op");
+    }
     $line = fgets($worker['output']);
-    if ($line === false) {
+    if ($line === false || !preg_match('/^([0-9]+) ([0-9]+) ([0-9a-v]{19}[0g])$/D', trim($line), $fields)) {
         throw new RuntimeException("Worker failed during $op");
     }
-    return sscanf($line, '%d %d %s');
+    return [(int)$fields[1], (int)$fields[2], $fields[3]];
 }
 
 function summarize(array $times): array
@@ -90,30 +167,44 @@ function summarize(array $times): array
 if (!extension_loaded('xid')) {
     throw new RuntimeException('Missing xid extension');
 }
-for ($i = 0; $i < 256; ++$i) {
+if (!isset($argv[1])) {
+    throw new InvalidArgumentException('Use bench/compare/run.py or bench/compare/run.sh');
+}
+for ($i = 0; $i < BATCH_SIZE; ++$i) {
     $variedBytes[$i] = substr(hash('sha256', (string)$i, true), 0, 12);
     $varied[$i] = (string)Id::fromBytes($variedBytes[$i]);
 }
+$packed = implode('', $variedBytes);
 
 // All PHP builds run the same timed function in fresh CLI workers.
 if ($argv[1] === '--worker') {
-    echo phpversion('xid'), PHP_EOL;
+    $mode = conversionMode();
+    echo phpversion('xid'), ' ', $mode, PHP_EOL;
     fflush(STDOUT);
-    while ($line = fgets(STDIN)) {
+    while (($line = fgets(STDIN)) !== false) {
         [$op, $n] = sscanf($line, '%s %d');
         if ($op === 'quit') {
             break;
         }
-        echo implode(' ', measurePhp($op, $n, $varied, $variedBytes)), PHP_EOL;
+        if (!is_string($op) || !is_int($n)) {
+            throw new InvalidArgumentException('Expected an operation and iteration count');
+        }
+        echo implode(' ', measurePhp($op, $n, $varied, $variedBytes, $packed, $mode === 'batch')), PHP_EOL;
         fflush(STDOUT);
     }
     exit;
 }
 
+if ($argc < 6 || $argc > 8 || !in_array($argv[4], ['', '--smoke', '--full'], true)) {
+    throw new InvalidArgumentException('Use bench/compare/run.py or bench/compare/run.sh');
+}
 if (PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION !== $argv[1]) {
     throw new RuntimeException('Unexpected PHP version');
 }
-$smoke = ($argv[4] ?? '') === '--smoke';
+if (conversionMode() !== 'batch') {
+    throw new RuntimeException('The current xid build must support scalar and batch conversions');
+}
+$smoke = $argv[4] === '--smoke';
 $extensions = ['php' => $argv[5]];
 foreach ([6 => 'baseline', 7 => 'reference'] as $index => $name) {
     if (!empty($argv[$index])) {
@@ -122,6 +213,9 @@ foreach ([6 => 'baseline', 7 => 'reference'] as $index => $name) {
 }
 $warmup = $smoke ? 100 : 10000;
 $iterations = $smoke ? 1000 : 200000;
+$batchWarmup = (int)ceil($warmup / BATCH_SIZE);
+$batchIterations = (int)ceil($iterations / BATCH_SIZE);
+$modes = ['go' => 'scalar'];
 $groups = $smoke ? 1 : 5;
 // Rotate the starting position and run both directions. Each implementation
 // occupies every position equally often, including when a comparison is omitted.
@@ -151,30 +245,38 @@ for ($group = 0; $group < $groups; ++$group) {
             $workers[$lang] = startWorker([
                 PHP_BINARY, '-n', '-d', 'display_errors=stderr', '-d', "extension=$path", __FILE__, '--worker',
             ]);
-            $version = trim((string)fgets($workers[$lang]['output']));
-            if ($version === '' || ($lang === 'php' && $version !== phpversion('xid'))) {
-                throw new RuntimeException("Unexpected $lang extension version '$version'");
+            [$version, $mode] = fscanf($workers[$lang]['output'], '%s %s');
+            if (!$version || !in_array($mode, ['batch', 'scalar', 'unsupported'], true)
+                || ($lang === 'php' && ($version !== phpversion('xid') || $mode !== 'batch'))) {
+                throw new RuntimeException("Unexpected $lang extension version or API");
             }
             $versions[$lang] = $version;
+            $modes[$lang] = $mode;
         }
 
         // Exclude the first pass, then balance every position across the measured rounds.
         for ($round = 0; $round <= $roundsPerGroup; ++$round) {
-            $n = $round === 0 ? $warmup : $iterations;
             $order = $orders[$round % count($orders)];
             foreach (OPERATIONS as $op) {
+                $batch = in_array($op, BATCH_CONVERSIONS, true);
+                $conversion = in_array($op, CONVERSIONS, true);
+                $n = $batch ? ($round ? $batchIterations : $batchWarmup) : ($round ? $iterations : $warmup);
+                $ids = $batch ? $n * BATCH_SIZE : $n;
+                $expected = $conversion || str_ends_with($op, 'Varied') ? $varied[($ids - 1) & 255] : SAMPLE;
                 foreach ($order as $lang) {
+                    if ($conversion && $modes[$lang] === 'unsupported') {
+                        continue;
+                    }
                     [$ns, $before, $last] = measureWorker($workers[$lang], $op, $n);
                     $valid = match ($op) {
                         'generate', 'generateString' => Id::fromString($last)->counter() === (($before + $n) & 0xffffff),
-                        'fromStringVaried', 'fromBytesVaried' => $last === $varied[($n - 1) & 255],
-                        default => $last === SAMPLE,
+                        default => $last === $expected,
                     };
                     if (!$valid || $ns <= 0) {
                         throw new RuntimeException("Invalid $lang $op sample in group $group round $round ($ns ns, start $before, count $n)");
                     }
                     if ($round > 0) {
-                        $samples[$op][$lang][] = $ns / $n;
+                        $samples[$op][$lang][] = $ns / $ids;
                     }
                 }
             }
@@ -182,19 +284,31 @@ for ($group = 0; $group < $groups; ++$group) {
     } finally {
         // Explicitly signal every child before waiting. Windows can inherit pipe handles.
         foreach ($workers as $worker) {
-            fwrite($worker['input'], "quit 0 -\n");
+            @fwrite($worker['input'], "quit 0 -\n");
             fclose($worker['input']);
         }
+        $failed = [];
         foreach ($workers as $name => $worker) {
             fclose($worker['output']);
             if (proc_close($worker['process']) !== 0) {
-                throw new RuntimeException("$name process failed");
+                $failed[] = $name;
             }
+        }
+        if ($failed) {
+            throw new RuntimeException('Worker failure: ' . implode(', ', $failed));
         }
     }
 }
 
-foreach ($samples as $op => $times) {
+foreach (OPERATIONS as $op) {
+    $times = $samples[$op] ?? [];
+    $conversion = in_array($op, CONVERSIONS, true);
+    foreach ($modes as $lang => $mode) {
+        $expected = $conversion && $mode === 'unsupported' ? 0 : $rounds;
+        if (count($times[$lang] ?? []) !== $expected) {
+            throw new RuntimeException("Unexpected number of $lang $op samples");
+        }
+    }
     $row = array_map('summarize', $times);
     foreach ($times as $lang => $_) {
         if ($lang !== 'php') {
@@ -209,5 +323,8 @@ echo json_encode([
     'go' => $goVersion, 'go_xid' => $goXid,
     'os' => PHP_OS_FAMILY, 'arch' => php_uname('m'), 'cpu' => $argv[3] === '-' ? null : (int)$argv[3],
     'smoke' => $smoke, 'groups' => $groups, 'warmup' => $warmup, 'iterations' => $iterations, 'rounds' => $rounds,
+    'batch_size' => BATCH_SIZE, 'batch_warmup' => $batchWarmup, 'batch_iterations' => $batchIterations,
+    'conversion_modes' => $modes,
+    'memory' => measureMemory($argv[5], $argv[2], $smoke),
     'operations' => $results,
 ], JSON_THROW_ON_ERROR) . PHP_EOL;

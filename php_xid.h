@@ -7,7 +7,7 @@
 # error "xid requires 64-bit PHP 8.2 or newer"
 #endif
 
-#define PHP_XID_VERSION "0.2.3"
+#define PHP_XID_VERSION "0.3.0"
 extern zend_module_entry xid_module_entry;
 #define phpext_xid_ptr &xid_module_entry
 

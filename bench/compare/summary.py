@@ -15,21 +15,32 @@ def render(report):
         versions += " vs " + report[name + "_xid"]
     groups = report.get("groups", 1)
     unit = "group" if groups == 1 else "groups"
+    modes = report.get("conversion_modes", {})
     print(f'### PHP {report["php"]} {mode} and Go {title}\n')
     print(f'{versions}, {report["go"]}, rs/xid {report["go_xid"]}, {report["os"]} {report["arch"]}, {cpu}. '
-          f'With {groups} worker {unit} and {report["warmup"]:,} warmups per group, each operation runs {report["rounds"]} rounds '
-          f'of {report["iterations"]:,} iterations in rotating order.\n')
-    headers = ["Operation", "PHP ns/op"]
+          f'{groups} worker {unit}, {report["rounds"]} measured rounds in rotating order. '
+          f'Single-ID operations use {report["warmup"]:,} warmups per group and '
+          f'{report["iterations"]:,} iterations per round.\n')
+    if modes:
+        size = report["batch_size"]
+        batches = report["batch_iterations"]
+        print(f'Batch operations warm up with {report["batch_warmup"]:,} × {size:,} IDs per group and measure '
+              f'{batches:,} × {size:,} IDs per round ({batches * size:,} IDs). '
+              'Input and output are packed bytes and a list of strings.\n')
+    headers = ["Operation", "PHP ns/ID"]
     for name in comparisons:
         version = report[name + "_xid"]
-        headers += [f"{version} ns/op", f"vs {version}"]
-    headers += ["Go ns/op", "PHP/Go time", "PHP ops/s", "Go ops/s"]
+        headers += [f"{version} ns/ID", f"vs {version}"]
+    headers += ["Go ns/ID", "PHP/Go time", "PHP IDs/s", "Go IDs/s"]
     print("| " + " | ".join(headers) + " |")
     print("| --- |" + " ---: |" * (len(headers) - 1))
     for op, result in report["operations"].items():
         php, go = result["php"], result["go"]
         row = [op, f'{php["median_ns"]:.2f}']
         for name in comparisons:
+            if name not in result and modes.get(name) == "unsupported":
+                row += ["—", "—"]
+                continue
             row += [f'{result[name]["median_ns"]:.2f}', f'{result["php_over_" + name] - 1:+.1%}']
         row += [f'{go["median_ns"]:.2f}', f'{result["php_over_go"]:.2f}×',
                 f'{php["ops_per_second"]:,}', f'{go["ops_per_second"]:,}']
@@ -37,7 +48,22 @@ def render(report):
     print("\nTimes are medians of round averages, including loops and API calls. "
           "Startup, IPC and validation are excluded.")
     if comparisons:
-        print("A negative change means less time per operation.")
+        print("A negative change means less time per ID.")
+    if modes:
+        scalar = ["Go"] + [f'ext-xid {report[name + "_xid"]}' for name in comparisons if modes[name] == "scalar"]
+        print("Batch results include scalar loops for " + " and ".join(scalar) + ".")
+        if "unsupported" in modes.values():
+            print("A dash means the extension lacks the conversion API.")
+    if "memory" in report:
+        memory = report["memory"]
+        print(f'\n**Retained heap per item** for {memory["count"]:,} items including the container.\n')
+        print("| PHP array / Go slice | PHP B/item | Go B/item |")
+        print("| --- | ---: | ---: |")
+        for key, label in (("id", "Id objects / `[]xid.ID`"), ("text", "Text / `[]string`")):
+            values = memory[key]
+            print(f'| {label} | {values["php"]["bytes_per_item"]:.2f} | {values["go"]["bytes_per_item"]:.2f} |')
+        print("\nEach representation runs in a fresh process. Deltas use PHP `memory_get_usage(false)` "
+              "and Go `HeapAlloc` after GC. Process RSS is outside this measurement.")
     print()
 
 

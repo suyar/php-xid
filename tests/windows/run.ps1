@@ -36,7 +36,7 @@ $oracle = "$build/oracle.exe"
 go -C tests/reference build -mod=readonly -o $oracle .
 & $oracle > "$build/vectors"
 & $oracle mutations > "$build/mutations"
-& $php @options tests/cli/interop.php $build $Version
+& $php @options tests/cli/interop.php $build $Version $oracle
 Get-Content "$build/php-ids" | & $oracle verify
 Copy-Item $dll -Destination $reports
 
@@ -49,6 +49,9 @@ function New-XidComparisonDll {
     $old = (New-Item -ItemType Directory -Path "$build-$Label").FullName
     foreach ($file in 'config.w32', 'xid.c', 'php_xid.h', 'xid_core.h') {
         Copy-Item "$SourceDir/$file" -Destination $old
+    }
+    if (Test-Path "$SourceDir/xid_machine.h") {
+        Copy-Item "$SourceDir/xid_machine.h" -Destination $old
     }
     Copy-Item "$build/task.bat" -Destination $old
     $vs = Get-VsVersion -PhpVersion $Version
@@ -71,10 +74,10 @@ function New-XidComparisonDll {
 
 $compare = @()
 if ($env:XID_BASELINE_DIR) {
-    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.2.2'))
+    $compare += @('--baseline', (New-XidComparisonDll 'baseline' $env:XID_BASELINE_DIR '0.2.3'))
 }
 if ($env:XID_REFERENCE_DIR) {
-    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.2.0'))
+    $compare += @('--reference', (New-XidComparisonDll 'reference' $env:XID_REFERENCE_DIR '0.2.2'))
 }
 python bench/compare/run.py $Version --extension $dll --php $php @compare > "$reports/compare.json"
 python bench/compare/summary.py "$reports/compare.json" >> $env:GITHUB_STEP_SUMMARY

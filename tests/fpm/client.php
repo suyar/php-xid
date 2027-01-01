@@ -13,12 +13,17 @@ function record(int $type, string $payload): string
 function request(string $pool, string $query)
 {
     $params = '';
-    foreach ([
+    $variables = [
         'SCRIPT_FILENAME' => '/tmp/xid/worker.php',
         'REQUEST_METHOD' => 'GET',
         'QUERY_STRING' => $query,
         'SERVER_PROTOCOL' => 'HTTP/1.1',
-    ] as $name => $value) {
+    ];
+    if ($query === 'identity' || $query === $pool) {
+        // A FastCGI parameter must never become a worker's machine ID.
+        $variables['XID_MACHINE_ID'] = 'not-a-number';
+    }
+    foreach ($variables as $name => $value) {
         $params .= pack('CC', strlen($name), strlen($value)) . $name . $value;
     }
     $frames = record(1, pack('nCx5', 1, 0)) . record(4, $params) . record(4, '') . record(5, '');
@@ -108,6 +113,8 @@ function verify(string $pool, int $requests, int $expectedWorkers): array
     return $data;
 }
 
+response(request('single', 'identity'));
+echo "PASS FPM and Go agree on machine ID and PID mask\n";
 $info = verify('single', 1000, 1);
 if (!str_starts_with($info['php'], $argv[1] . '.')) {
     throw new RuntimeException('Unexpected PHP version');

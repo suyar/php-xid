@@ -15,10 +15,19 @@ if [[ -n "$mode" && "$mode" != zts ]]; then
     exit 2
 fi
 
+mounts=()
+if [[ "$mode" == zts ]]; then
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    GOWORK=off CGO_ENABLED=0 GOOS=linux go -C tests/reference build -mod=readonly \
+        -o "$work/go-parallel" ../../bench/resources/parallel.go
+    mounts=(-v "$work:/tools:ro")
+fi
+
 # The official Swoole image includes the matching PHP headers and phpize.
-docker run --rm --network none --entrypoint sh -v "$PWD:/src:ro" -w /tmp/xid \
+docker run --rm --network none --entrypoint sh -v "$PWD:/src:ro" "${mounts[@]}" -w /tmp/xid \
     "phpswoole/swoole:$swoole-php$php${mode:+-zts}" -ec '
-    cp /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h .
+    cp /src/config.m4 /src/xid.c /src/php_xid.h /src/xid_core.h /src/xid_machine.h .
     (phpize && ./configure --enable-xid && make -j2) > build.log 2>&1 || {
         cat build.log >&2
         exit 1
@@ -28,7 +37,7 @@ docker run --rm --network none --entrypoint sh -v "$PWD:/src:ro" -w /tmp/xid \
     export PHP_INI_SCAN_DIR=:/tmp
     tests=/src/tests/swoole
     if [ "$3" = zts ]; then
-        exec timeout 30 php "$tests/threads.php" "$1" "$2"
+        exec timeout 120 php "$tests/threads.php" "$1" "$2" /tools/go-parallel
     fi
     php "$tests/server.php" > server.log 2>&1 &
     master=$!
