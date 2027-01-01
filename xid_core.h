@@ -155,13 +155,14 @@ static XID_INLINE uint32_t xid_decode16(uint64_t blocks[2], const uint8_t *s)
     uint8x16_t letters = vsubq_u8(bytes, vdupq_n_u8('a'));
     uint8x16_t good = vorrq_u8(vcltq_u8(digits, vdupq_n_u8(10)), vcltq_u8(letters, vdupq_n_u8(22)));
     uint16x8_t values = vreinterpretq_u16_u8(vminq_u8(digits, vaddq_u8(letters, vdupq_n_u8(10))));
-    uint16x8_t pairs = vorrq_u16(vshlq_n_u16(vandq_u16(values, vdupq_n_u16(31)), 5),
-                                 vshrq_n_u16(values, 8));
+    /* SLI keeps the low digit and inserts the preceding one above it.
+     * Only the low 10 bits of a pair and 20 bits of a quad are needed.
+     * Discard the spare bits once, before joining two quads. */
+    uint16x8_t pairs = vsliq_n_u16(vshrq_n_u16(values, 8), values, 5);
     uint32x4_t wide = vreinterpretq_u32_u16(pairs);
-    uint32x4_t quads = vorrq_u32(vshlq_n_u32(vandq_u32(wide, vdupq_n_u32(1023)), 10),
-                                 vshrq_n_u32(wide, 16));
-    uint64x2_t lanes = vreinterpretq_u64_u32(quads);
-    vst1q_u64(blocks, vorrq_u64(vshlq_n_u64(lanes, 32), vshrq_n_u64(lanes, 20)));
+    uint32x4_t quads = vsliq_n_u32(vshrq_n_u32(wide, 16), wide, 10);
+    uint64x2_t lanes = vreinterpretq_u64_u32(vandq_u32(quads, vdupq_n_u32(0xfffff)));
+    vst1q_u64(blocks, vsliq_n_u64(vshrq_n_u64(lanes, 20), lanes, 32));
     return vminvq_u8(good) ^ 255u;
 #endif
 }

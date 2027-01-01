@@ -34,6 +34,10 @@ docker run --rm --network none -e XID_PHP_STRESS_IDS="${XID_PHP_STRESS_IDS:-1000
         php -n -d extension="$ext" -d memory_limit=32M tests/stress.php "$XID_PHP_STRESS_IDS"
 
         if [ "$1" = 8.4 ]; then
+            # Exercise the optimized codec once per Debian architecture,
+            # including NEON on the real ARM64 runner.
+            cc -std=c11 -O2 -I/src /src/tests/native/fuzz.c -o fuzz
+            ./fuzz 1000000
             docker-php-ext-install -j2 pcntl > pcntl.log 2>&1 || { cat pcntl.log; exit 1; }
             php -d extension="$ext" tests/fork.php
         fi
